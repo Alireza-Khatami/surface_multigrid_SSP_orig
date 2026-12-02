@@ -5,6 +5,7 @@
 \usepackage{amsmath,amssymb,amsthm,mathtools}
 \usepackage[margin=1in]{geometry}
 \usepackage{booktabs}
+\usepackage{array}
 \usepackage{enumitem}
 \usepackage{xcolor}
 \usepackage{hyperref}
@@ -36,7 +37,7 @@
     \item $\Fine = (V_0, F_0)$: the fine MAT mesh. It decomposes into 0D \emph{junctions} $\mathcal{J}$, 1D \emph{curves} $\mathcal{C}$ (seams and boundaries) and 2D \emph{sheets} $\mathcal{S}$.
     \item $\Coarse = (V_C, F_C)$: the coarse mesh obtained by decimating $\Fine$.
     \item $\Subdiv = (V_s, F_s)$: $\Coarse$ after $L$ levels of $1 \to 4$ midpoint subdivision. Every coarse face holds $4^L$ triangles, and every subdivided vertex $v_i$ has exact barycentric coordinates $\mathbf{b}_i$ in a coarse face $f_C$.
-    \item $E_s$: the edges of $\Subdiv$; $\mathcal{N}(i)$ the mesh neighbours of $v_i$ and $\deg(i) = |\mathcal{N}(i)|$.
+    \item $E_s$: the edges of $\Subdiv$.
 \end{itemize}
 
 \textbf{Goal.} Place every vertex of $\Subdiv$ on $\Fine$ (each on its own structure) so that the result is evenly spaced and has no folded triangles.
@@ -67,20 +68,29 @@ $\Proj_i(\mathbf{y})$ is the closest point to $\mathbf{y}$ on the curve or sheet
 
 \section{Explicit Laplacian Relaxation}
 
+\subsection{Neighbours: symmetric or directed}
+Each vertex $v_i$ is pulled by a set of neighbours $\mathcal{N}(i)$, with $\deg(i) = |\mathcal{N}(i)|$. Two choices:
+\begin{itemize}
+    \item \textbf{Symmetric} (default): $\mathcal{N}(i)$ is all mesh neighbours of $v_i$. Curve vertices are also pulled by the sheet vertices next to them.
+    \item \textbf{Directed}: a curve vertex is pulled only by its neighbours on the same curve (curve and junction vertices); a sheet vertex is still pulled by all its mesh neighbours. Curves then relax as if the sheets were not there, and the sheets follow the curves.
+\end{itemize}
+
 \subsection{The update}
-All non-junction vertices move at the same time, curve and sheet vertices together, toward the average of all their mesh neighbours. With the neighbour average $\m_i(\X) = \frac{1}{\deg(i)} \sum_{j \in \mathcal{N}(i)} \x_j$, one step is
+All non-junction vertices move at the same time, curve and sheet vertices together, toward the average of their neighbours. With the neighbour average $\m_i(\X) = \frac{1}{\deg(i)} \sum_{j \in \mathcal{N}(i)} \x_j$, one step is
 \begin{equation}
 \label{eq:step}
     \x_i^{(k+1)} = \Proj_i\!\left( \x_i^{(k)} + \lambda \left( \m_i(\X^{(k)}) - \x_i^{(k)} \right) \right), \qquad \lambda \in (0, 1].
 \end{equation}
-No linear system is solved: each step is a small move, followed by the projection back onto the vertex's curve or sheet. A curve vertex is also pulled by its sheet neighbours, but the projection keeps it on its curve.
+No linear system is solved: each step is a small move, followed by the projection back onto the vertex's curve or sheet. With the symmetric choice a curve vertex is also pulled by its sheet neighbours, but the projection keeps it on its curve.
 
 \subsection{Energy}
-Each step is a gradient step, followed by the projection, on the energy
+With the symmetric choice, each step is a gradient step, followed by the projection, on the energy
 \begin{equation}
     E(\X) = \frac{1}{2} \sum_{(i,j) \in E_s} \|\x_i - \x_j\|^2, \qquad \nabla_i E = \deg(i) \left( \x_i - \m_i \right),
 \end{equation}
 since $\x_i + \lambda(\m_i - \x_i) = \x_i - \frac{\lambda}{\deg(i)} \nabla_i E$: moving a vertex toward its neighbour average lowers the total squared edge length. The relaxation stops when no vertex can move along its sheet (or curve), i.e.\ when each pull $\m_i - \x_i$ is perpendicular to the sheet (or curve).
+
+With the directed choice there is no single energy: the curves lower the energy of the curve edges alone, and the sheets lower the energy of their edges with the curves where they are. Its end state is the same as relaxing the curves first and the sheets afterwards.
 
 Because every edge pulls equally, the end state tends to give neighbouring triangles the same size. Every coarse face has the same number of triangles ($4^L$) regardless of its area, so triangles of small coarse faces spread out and those of large coarse faces are compressed; the compression is what folds triangles.
 
@@ -91,14 +101,6 @@ A subdivided triangle $t$ is \emph{folded} when it points the wrong way: its nor
 
 A triangle that is already folded may unfold, but no triangle can become folded, so the number of folded triangles only goes down and the result never has more folds than the seed. The relaxation keeps removing the seed's folds while the moves that would create new ones are blocked. The price is that blocked vertices stop early, so the spacing evens out less than without the rule.
 
-\subsection{Step size}
-Without the projection, \eqref{eq:step} is $\X^{(k+1)} = (\mathbf{I} - \lambda \mathbf{D}^{-1}\mathbf{L}) \X^{(k)}$ plus fixed terms, with $\mathbf{L}$ the graph Laplacian and $\mathbf{D} = \operatorname{diag}(\deg(i))$. The eigenvalues $\mu$ of $\mathbf{D}^{-1}\mathbf{L}$ lie in $[0, 2]$, and a mode of eigenvalue $\mu$ is multiplied by $1 - \lambda\mu$ per step:
-\begin{itemize}
-    \item $\lambda = 1$: the highest modes get a factor near $-1$; they oscillate instead of decaying (overshoot).
-    \item $\lambda \le \frac12$: all factors lie in $[0, 1]$; every mode decays smoothly, like $e^{-\mu t}$ with $t = \lambda k$. The result depends only on $t$, so a smaller $\lambda$ just needs more steps.
-\end{itemize}
-The noise of the correspondence is high-frequency (large $\mu$) and disappears in the first few steps; the squeezing of large coarse faces is low-frequency and happens only later. That is why the relaxation first removes folds and only later creates them, and why the no-new-folds rule, which blocks only the second, works well. We use $\lambda = \frac12$.
-
 \section{Quality Measures}
 \begin{itemize}
     \item \textbf{Folded triangles} $|\Phi(\X)|$, together with how many of the seed's folds were removed and how many new ones appeared.
@@ -107,27 +109,48 @@ The noise of the correspondence is high-frequency (large $\mu$) and disappears i
     \item \textbf{Smallest angle} of each triangle (median and low percentiles).
 \end{itemize}
 
-\section{Results}
-Test model: $207{,}000$ vertices and $409{,}600$ triangles after subdivision.
+\section{Experiments}
+Each experiment changes one option; unless stated otherwise, the rest is as in the best configuration (explicit relaxation, symmetric neighbours, uniform weights, $\lambda = \frac12$, no-new-folds rule).
+\begin{itemize}
+    \item \textbf{Method}: how the mesh is relaxed. \emph{Explicit}: the small steps of Section~4. \emph{Newton}: repeated linear solves, curves first, then sheets. \emph{Solve-project}: one linear solve per pass (curves, then sheets), then projection.
+    \item \textbf{No-new-folds rule}: with or without the rule of Section~4.4.
+    \item \textbf{When to stop}: the result after 10 steps vs.\ at the end (without the rule).
+    \item \textbf{Step size} $\lambda$: how far a vertex moves toward its neighbour average in one step ($0.1$, $0.25$, $0.5$ or $1$).
+    \item \textbf{Weights}: how the neighbours are averaged. \emph{Uniform}: all equal. \emph{Cotangent}, \emph{mean-value}: weights from the angles of the coarse triangles.
+    \item \textbf{Graph}: symmetric or directed neighbours (Section~4.1).
+    \item \textbf{Newton iterations}: Newton stopped after 1, 2, 5 or 20 iterations per pass, or run to the end.
+    \item \textbf{Global vs.\ per coarse face}: relax all vertices, or keep the vertices on coarse edges fixed and relax only inside each coarse face.
+    \item \textbf{Solve-project}: two passes (curves, then sheets) or one joint solve of both.
+\end{itemize}
 
+\section{Results}
+Test model: $207{,}000$ vertices and $409{,}600$ triangles after subdivision. The seed (no relaxation) has $5{,}168$ folded and $0$ degenerate triangles, $CV_e = 1.084$.
+
+For every experiment, the table gives the best and the worst option as \emph{folded / degenerate / $CV_e$}, with the run folder in \texttt{output/relaxation\_experiments/}.
+
+{\small
+\renewcommand{\arraystretch}{1.25}
 \begin{center}
-\begin{tabular}{lrrc}
+\begin{tabular}{>{\raggedright\arraybackslash}p{2.6cm} >{\raggedright\arraybackslash}p{3.9cm} >{\raggedright\arraybackslash}p{3.9cm} >{\raggedright\arraybackslash}p{3.5cm}}
 \toprule
- & folded & degenerate & $CV_e$ \\
+\textbf{Experiment} & \textbf{Best} & \textbf{Worst} & \textbf{Effect} \\
 \midrule
-seed (no relaxation) & 5{,}168 & 0 & 1.084 \\
-no rule, after 10 steps & 3{,}722 & 47 & 1.062 \\
-no rule, to the end & 11{,}347 & 4{,}764 & 0.867 \\
-\textbf{with the no-new-folds rule} & \textbf{2{,}383} & \textbf{33} & 1.014 \\
+Method (all runs) & explicit + no-new-folds: \textbf{2,383} / 33 / 1.014 \newline \texttt{nofold} & solve-project, joint solve: 64,985 / 85,090 / 1.021 \newline \texttt{sp\_\allowbreak{}joint} & only explicit + rule beats the seed \\
+No-new-folds rule & with the rule: 2,383 / 33 / 1.014 \newline \texttt{nofold} & without: 11,347 / 4,764 / 0.867 \newline \texttt{explicit} & $4.8\times$ fewer folds; spacing evens out less \\
+When to stop (no rule) & after 10 steps: 3,722 / 47 / 1.062 \newline \texttt{explicit} (\texttt{\_\allowbreak{}it10}) & at the end: 11,347 / 4,764 / 0.867 \newline \texttt{explicit} & early steps remove noise, late steps fold \\
+Step size $\lambda$ (with rule) & $\lambda = 0.1$: 2,379 / 32 / 1.017 \newline \texttt{lam01} ($\lambda = 0.5$: 2,383, \texttt{nofold}) & $\lambda = 1$: 2,568 / 37 / 1.027 \newline \texttt{lam1} & $\lambda \le 0.5$ all equal; $\lambda = 1$ overshoots \\
+Weights (with rule) & uniform: 2,383 / 33 / 1.014 \newline \texttt{nofold} & mean-value: 2,906 / 35 / 1.080 \newline \texttt{mv\_\allowbreak{}nofold} (cotangent: 2,568 / 34 / 1.135, \texttt{cotan\_\allowbreak{}nofold}) & uniform is best \\
+Graph (with rule) & symmetric: 2,383 / 33 / 1.014 \newline \texttt{nofold} & directed: 2,487 / 109 / 0.994 \newline \texttt{nofold\_\allowbreak{}dir} & symmetric better, the gap is at the seams \\
+Graph (no rule) & symmetric: 11,347 / 4,764 / 0.867 \newline \texttt{explicit} & directed: 14,333 / 9,036 / 0.832 \newline \texttt{explicit\_\allowbreak{}dir} & symmetric better \\
+Newton iterations & 20 per pass: 14,663 / 9,782 / 0.839 \newline \texttt{coarse\_\allowbreak{}subdiv\_\allowbreak{}relax\_\allowbreak{}newton\_\allowbreak{}it20} & 1 per pass: 59,518 / 75,624 / 0.944 \newline \texttt{coarse\_\allowbreak{}subdiv\_\allowbreak{}relax\_\allowbreak{}newton\_\allowbreak{}it1} & never close to the seed \\
+Global vs per coarse face (Newton) & global: 15,381 / 10,606 / 0.837 \newline \texttt{base\_\allowbreak{}newton} & per coarse face: 18,512 / 1,105 / 1.080 \newline \texttt{coarse\_\allowbreak{}subdiv\_\allowbreak{}relax\_\allowbreak{}newton\_\allowbreak{}perface} & per face: fewer degenerate, more folds, no even spacing \\
+Solve-project & two passes: 55,738 / 71,431 / 1.020 \newline \texttt{sp} & joint solve: 64,985 / 85,090 / 1.021 \newline \texttt{sp\_\allowbreak{}joint} & both far worse than the iterative methods \\
 \bottomrule
 \end{tabular}
 \end{center}
+}
 
-\begin{itemize}
-    \item With the rule, the relaxation removes $54\%$ of the seed's folds, creates almost none (14), and raises the median smallest angle from $14.7^\circ$ to $17.5^\circ$. The spacing improves only a little.
-    \item Without the rule, the result is better than the seed after a few steps but worse at the end, as explained in the step-size section.
-    \item $\lambda = 0.5, 0.25, 0.1$ give the same result at equal $t = \lambda k$; $\lambda = 1$ is worse.
-\end{itemize}
+\textbf{Best configuration}: explicit relaxation, symmetric graph, uniform weights, $\lambda = \frac12$, no-new-folds rule. It removes $54\%$ of the seed's folds, creates almost none (14), and raises the median smallest angle from $14.7^\circ$ to $17.5^\circ$; the spacing improves only a little.
 
 \textbf{Open problem.} Even out the spacing more without folding. The limit is that the relaxation evens out vertex counts, not areas.
 

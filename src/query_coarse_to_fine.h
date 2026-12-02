@@ -27,6 +27,19 @@ struct C2FQueryStats {
   Eigen::VectorXd maxNegBary;  // largest negative coordinate clamped away (0: never clamped)
   Eigen::VectorXd sumNegBary;  // sum of those over the walk
   Eigen::VectorXd maxSnapRel;  // largest UV snap distance / longest edge of the chosen UV triangle
+  // Chart quality along the walk (one value per query). At each step the point
+  // sits in a post-collapse UV triangle t (3D: V_post) and lands in a pre-collapse
+  // UV triangle t' (3D: V_pre).
+  //   rel area  = sigma * signed UV area / mean |UV area| of that chart's triangles,
+  //               sigma = orientation sign of the chart (sign of its total signed area);
+  //               <= 0: the triangle is flipped or degenerate in its chart.
+  //   area step = (A3(t') / Auv(t')) / (A3(t) / Auv(t)): the local 3D area scaling of
+  //               the step's map (t, 3D) -> (t', 3D) through the shared UV chart.
+  Eigen::VectorXd minPostRelArea;  // smallest rel area of a post triangle the point was in (+inf: no step)
+  Eigen::VectorXd minPreRelArea;   // smallest rel area of a pre triangle it landed in
+  Eigen::VectorXd maxAbsLogArea;   // largest |log area step|
+  Eigen::VectorXd sumLogArea;      // sum of log area steps = log of the total coarse -> fine area scaling
+  Eigen::VectorXi flippedSteps;    // steps whose post or pre triangle was flipped / degenerate
 };
 
 // stats (optional): filled with the per-query statistics above.

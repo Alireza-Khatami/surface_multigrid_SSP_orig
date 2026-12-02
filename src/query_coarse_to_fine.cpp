@@ -3,6 +3,8 @@
 #include <atomic>
 #include <sstream>
 #include <algorithm>
+#include <cmath>
+#include <limits>
 
 void query_coarse_to_fine(
   const std::vector<single_collapse_data> & decInfo,
@@ -37,6 +39,11 @@ void query_coarse_to_fine(
     stats->maxNegBary.setZero(numQuery);
     stats->sumNegBary.setZero(numQuery);
     stats->maxSnapRel.setZero(numQuery);
+    stats->minPostRelArea.setConstant(numQuery, std::numeric_limits<double>::infinity());
+    stats->minPreRelArea.setConstant(numQuery, std::numeric_limits<double>::infinity());
+    stats->maxAbsLogArea.setZero(numQuery);
+    stats->sumLogArea.setZero(numQuery);
+    stats->flippedSteps.setZero(numQuery);
   }
 
 #ifdef SSP_LSCM_LOG
@@ -238,6 +245,46 @@ void query_coarse_to_fine(
                                     (corner[0] - corner[2]).norm() });
           if (edge > 0)
             stats->maxSnapRel(qIdx) = max(stats->maxSnapRel(qIdx), (q2 - snapped).norm() / edge);
+        }
+
+        // Chart quality: post triangle (v0,v1,v2 in UV_post / V_post) and the pre
+        // triangle the point lands in (row idxToFUV in UV_pre / V_pre).
+        auto uv_area = [](const Eigen::MatrixXd & UV, int a, int b, int c) {
+          return 0.5 * ((UV(b,0) - UV(a,0)) * (UV(c,1) - UV(a,1)) - (UV(c,0) - UV(a,0)) * (UV(b,1) - UV(a,1)));
+        };
+        auto area3 = [](const Eigen::MatrixXd & V, int a, int b, int c) {
+          const Eigen::Vector3d A = V.row(a).head<3>().transpose(), Bv = V.row(b).head<3>().transpose(),
+                                C = V.row(c).head<3>().transpose();
+          return 0.5 * (Bv - A).cross(C - A).norm();
+        };
+        // orientation sign and mean |area| of a chart (UV, F)
+        auto chart_ref = [&](const Eigen::MatrixXd & UV, const Eigen::MatrixXi & F, double & sigma, double & meanAbs) {
+          double tot = 0.0, absSum = 0.0;
+          for (int r = 0; r < F.rows(); r++) {
+            const double a = uv_area(UV, F(r,0), F(r,1), F(r,2));
+            tot += a; absSum += std::abs(a);
+          }
+          sigma = tot >= 0 ? 1.0 : -1.0;
+          meanAbs = F.rows() ? absSum / F.rows() : 0.0;
+        };
+        const bool have3 = sd.V_pre.rows() == sd.UV_pre.rows() && sd.V_post.rows() == sd.UV_post.rows();
+        double sPre, mPre, sPost, mPost;
+        chart_ref(sd.UV_pre, sd.FUV_pre, sPre, mPre);
+        chart_ref(sd.UV_post, sd.FUV_post, sPost, mPost);
+        const int p0 = sd.FUV_pre(idxToFUV,0), p1 = sd.FUV_pre(idxToFUV,1), p2 = sd.FUV_pre(idxToFUV,2);
+        const double aPost = uv_area(sd.UV_post, v0, v1, v2), aPre = uv_area(sd.UV_pre, p0, p1, p2);
+        const double relPost = mPost > 0 ? sPost * aPost / mPost : 0.0;
+        const double relPre  = mPre  > 0 ? sPre  * aPre  / mPre  : 0.0;
+        stats->minPostRelArea(qIdx) = min(stats->minPostRelArea(qIdx), relPost);
+        stats->minPreRelArea(qIdx)  = min(stats->minPreRelArea(qIdx), relPre);
+        if (relPost <= 0 || relPre <= 0) ++stats->flippedSteps(qIdx);
+        if (have3) {
+          const double a3Post = area3(sd.V_post, v0, v1, v2), a3Pre = area3(sd.V_pre, p0, p1, p2);
+          if (a3Post > 0 && a3Pre > 0 && aPost != 0 && aPre != 0) {
+            const double step = std::log((a3Pre / std::abs(aPre)) / (a3Post / std::abs(aPost)));
+            stats->sumLogArea(qIdx) += step;
+            stats->maxAbsLogArea(qIdx) = max(stats->maxAbsLogArea(qIdx), std::abs(step));
+          }
         }
       }
 

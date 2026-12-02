@@ -8,6 +8,8 @@
 #include <Eigen/Dense>
 
 #include <algorithm>
+#include <cmath>
+#include <limits>
 #include <cstdio>
 #include <vector>
 
@@ -104,6 +106,8 @@ CoarseSubdivC2F coarse_subdiv_c2f_build(const CoarseMeshCompaction & cmc, int64_
     // Clamp statistics per subdivided vertex, and a summary.
     C.walkSteps.setZero(n);  C.clampedSteps.setZero(n); C.farSteps.setZero(n);
     C.maxNegBary.setZero(n); C.sumNegBary.setZero(n);   C.maxSnapRel.setZero(n);
+    C.minPostRelArea.setZero(n); C.minPreRelArea.setZero(n); C.maxAbsLogArea.setZero(n);
+    C.sumLogArea.setZero(n);     C.flippedSteps.setZero(n);
     {
         int64_t steps = 0, clamped = 0, far = 0, qClamped = 0;
         std::vector<double> neg, snap;
@@ -111,6 +115,10 @@ CoarseSubdivC2F coarse_subdiv_c2f_build(const CoarseMeshCompaction & cmc, int64_
             const int i = qVert[q];
             C.walkSteps(i) = qs.steps(q);       C.clampedSteps(i) = qs.clamped(q); C.farSteps(i) = qs.farOutside(q);
             C.maxNegBary(i) = qs.maxNegBary(q); C.sumNegBary(i) = qs.sumNegBary(q); C.maxSnapRel(i) = qs.maxSnapRel(q);
+            C.minPostRelArea(i) = std::isfinite(qs.minPostRelArea(q)) ? qs.minPostRelArea(q) : 1.0;
+            C.minPreRelArea(i)  = std::isfinite(qs.minPreRelArea(q))  ? qs.minPreRelArea(q)  : 1.0;
+            C.maxAbsLogArea(i) = qs.maxAbsLogArea(q); C.sumLogArea(i) = qs.sumLogArea(q);
+            C.flippedSteps(i) = qs.flippedSteps(q);
             steps += qs.steps(q); clamped += qs.clamped(q); far += qs.farOutside(q);
             if (qs.clamped(q) > 0) { ++qClamped; neg.push_back(qs.maxNegBary(q)); snap.push_back(qs.maxSnapRel(q)); }
         }
@@ -158,12 +166,79 @@ void coarse_subdiv_c2f_write_clamp_csv(const CoarseSubdivC2F & C, const std::str
 {
     FILE * f = fopen(subdiv_long_path(csvPath).c_str(), "w");
     if (!f) { fprintf(stderr, "[coarse_subdiv] cannot write %s\n", csvPath.c_str()); return; }
-    fprintf(f, "vid,mapped,steps,clamped_steps,far_steps,max_neg_bary,sum_neg_bary,max_snap_rel\n");
+    fprintf(f, "vid,mapped,fine_face,steps,clamped_steps,far_steps,max_neg_bary,sum_neg_bary,max_snap_rel,"
+               "min_post_rel_area,min_pre_rel_area,flipped_steps,max_abs_log_area,sum_log_area\n");
     for (int64_t i = 0; i < C.S.V.rows(); ++i)
-        fprintf(f, "%lld,%d,%d,%d,%d,%.9g,%.9g,%.9g\n", (long long)i, C.fineFace[i] >= 0 ? 1 : 0,
-                C.walkSteps(i), C.clampedSteps(i), C.farSteps(i), C.maxNegBary(i), C.sumNegBary(i), C.maxSnapRel(i));
+        fprintf(f, "%lld,%d,%d,%d,%d,%d,%.9g,%.9g,%.9g,%.9g,%.9g,%d,%.9g,%.9g\n", (long long)i,
+                C.fineFace[i] >= 0 ? 1 : 0, C.fineFace[i],
+                C.walkSteps(i), C.clampedSteps(i), C.farSteps(i), C.maxNegBary(i), C.sumNegBary(i), C.maxSnapRel(i),
+                C.minPostRelArea(i), C.minPreRelArea(i), C.flippedSteps(i), C.maxAbsLogArea(i), C.sumLogArea(i));
     fclose(f);
     fprintf(stderr, "[coarse_subdiv] c2f clamp statistics per vertex -> %s\n", csvPath.c_str());
+}
+
+void c2f_chart_diagnostics(const std::string & csvPath)
+{
+    FILE * f = fopen(subdiv_long_path(csvPath).c_str(), "w");
+    if (!f) { fprintf(stderr, "[c2f charts] cannot write %s\n", csvPath.c_str()); return; }
+    fprintf(f, "k,sheet,n_pre,n_post,flipped_pre,flipped_post,min_rel_pre,min_rel_post,"
+               "max_abs_log_dist_pre,max_abs_log_dist_post\n");
+    auto uv_area = [](const MatrixXd & UV, int a, int b, int c) {
+        return 0.5 * ((UV(b, 0) - UV(a, 0)) * (UV(c, 1) - UV(a, 1)) - (UV(c, 0) - UV(a, 0)) * (UV(b, 1) - UV(a, 1)));
+    };
+    auto area3 = [](const MatrixXd & V, int a, int b, int c) {
+        const Vector3d A = V.row(a).head<3>().transpose(), B = V.row(b).head<3>().transpose(),
+                       Cc = V.row(c).head<3>().transpose();
+        return 0.5 * (B - A).cross(Cc - A).norm();
+    };
+    // One chart (UV, F, V): flipped count, smallest rel area, largest |log area distortion|.
+    auto chart = [&](const MatrixXd & UV, const MatrixXi & F, const MatrixXd & V,
+                     int & flipped, double & minRel, double & maxDist) {
+        flipped = 0; minRel = std::numeric_limits<double>::infinity(); maxDist = 0.0;
+        if (F.rows() == 0) return;
+        std::vector<double> a(F.rows()), a3(F.rows());
+        double tot = 0.0, absSum = 0.0, uvSum = 0.0, s3 = 0.0;
+        const bool have3 = V.rows() == UV.rows();
+        for (int r = 0; r < F.rows(); ++r) {
+            a[r] = uv_area(UV, F(r, 0), F(r, 1), F(r, 2));
+            tot += a[r]; absSum += std::abs(a[r]);
+            a3[r] = have3 ? area3(V, F(r, 0), F(r, 1), F(r, 2)) : 0.0;
+            s3 += a3[r];
+        }
+        uvSum = absSum;
+        const double sigma = tot >= 0 ? 1.0 : -1.0, mean = absSum / F.rows();
+        for (int r = 0; r < F.rows(); ++r) {
+            const double rel = mean > 0 ? sigma * a[r] / mean : 0.0;
+            if (rel <= 0) ++flipped;
+            minRel = std::min(minRel, rel);
+            if (have3 && s3 > 0 && uvSum > 0 && a3[r] > 0 && a[r] != 0)
+                maxDist = std::max(maxDist, std::abs(std::log((std::abs(a[r]) / uvSum) / (a3[r] / s3))));
+        }
+    };
+    int64_t nCharts = 0, chartsFlippedPre = 0, chartsFlippedPost = 0, trisFlippedPre = 0, trisFlippedPost = 0;
+    std::vector<double> distPost;
+    for (size_t k = 0; k < gDecInfo.size(); ++k)
+        for (const SheetData & sd : gDecInfo[k].sheets) {
+            int fPre, fPost;
+            double mPre, mPost, dPre, dPost;
+            chart(sd.UV_pre, sd.FUV_pre, sd.V_pre, fPre, mPre, dPre);
+            chart(sd.UV_post, sd.FUV_post, sd.V_post, fPost, mPost, dPost);
+            fprintf(f, "%zu,%d,%d,%d,%d,%d,%.9g,%.9g,%.9g,%.9g\n", k, sd.global_sheet_id, (int)sd.FUV_pre.rows(),
+                    (int)sd.FUV_post.rows(), fPre, fPost, mPre, mPost, dPre, dPost);
+            ++nCharts;
+            chartsFlippedPre += fPre > 0; chartsFlippedPost += fPost > 0;
+            trisFlippedPre += fPre;       trisFlippedPost += fPost;
+            distPost.push_back(dPost);
+        }
+    fclose(f);
+    std::sort(distPost.begin(), distPost.end());
+    auto pct = [&](double p) { return distPost.empty() ? 0.0 : distPost[(size_t)std::min<double>(distPost.size() - 1, p * distPost.size())]; };
+    fprintf(stderr,
+        "[c2f charts] %lld charts (%zu collapses): with a flipped/degenerate triangle: pre %lld, post %lld "
+        "(triangles: pre %lld, post %lld); post-chart max |log area distortion|: median %.3g, p90 %.3g, max %.3g "
+        "-> %s\n",
+        (long long)nCharts, gDecInfo.size(), (long long)chartsFlippedPre, (long long)chartsFlippedPost,
+        (long long)trisFlippedPre, (long long)trisFlippedPost, pct(0.5), pct(0.9), pct(1.0), csvPath.c_str());
 }
 
 void coarse_subdiv_c2f_write(const CoarseSubdivC2F & C, int64_t maxObjVerts,
