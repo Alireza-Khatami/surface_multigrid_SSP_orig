@@ -118,13 +118,18 @@ class CoarseRelaxSession:
     make_relaxer() for step 4 under any configuration. The batch export and the
     step viewer both relax through this."""
 
-    def __init__(self, B, C, ms, log=None, anc=None):
+    def __init__(self, B, C, ms, log=None, anc=None, refiner=None):
         from struct_ids import bundle_ancestors
         log = self.log = log or log_util.log
         self.B, self.C, self.ms = B, C, ms
-        gVO, gFO = B.fineV, B.fineF
+        # refiner (sharp_boundary.SharpBoundary): the projection target is the fan-refined fine MAT (boundary edges = sharp
+        # polylines); struct ids, palette, carriers and the c2f seeds stay those of the input mesh
+        self.refiner = refiner
+        gVO, gFO = (refiner.VO, refiner.FO) if refiner is not None else (B.fineV, B.fineF)
+        self.gVO, self.gFO = gVO, gFO
+        self.ms_proj = refiner.refined_ms(ms) if refiner is not None else ms
         Vs = self.Vs = C.S.V.shape[0]
-        d = gVO.max(axis=0) - gVO.min(axis=0)
+        d = B.fineV.max(axis=0) - B.fineV.min(axis=0)
         diag = self.diag = float(np.sqrt((d[0] * d[0] + d[1] * d[1]) + d[2] * d[2]))
 
         # 1. struct IDs of the subdivided vertices, from the coarse carriers
@@ -138,6 +143,8 @@ class CoarseRelaxSession:
         M.V = C.P.copy()
         M.fineFace = C.fineFace.copy()
         M.fineBary = C.fineBary.copy()
+        if refiner is not None:
+            M.fineFace, M.fineBary = refiner.to_refined(M.fineFace, M.fineBary)
         M.origEdges = subdiv_unique_edges(gFO)
         M.carrierType[:] = SUBDIV_CARRIER_FACE
         M.carrierIndex = M.fineFace.copy()
@@ -145,7 +152,7 @@ class CoarseRelaxSession:
         # 3. seeds onto their own fine structure
         S = split_palette(pal, ms)
         setRole = [role_of(pal.typeMask[k]) for k in range(pal.size())]
-        proj = Projector(gVO, gFO, M.origEdges, ms, pal, S, setRole)
+        proj = Projector(gVO, gFO, M.origEdges, self.ms_proj, pal, S, setRole)
         junctionVerts = {}
         for st in ms.structs:
             if st.type == 3:
@@ -275,7 +282,7 @@ class CoarseRelaxSession:
         if cfg.weights == 'meanvalue':
             eo.weights = meanvalue_weights(C.S.V, M.F, G, log)
         Mw = M.copy()  # the relaxer writes its result here
-        args = (Mw, self.B.fineV, self.B.fineF, self.ms, self.pal, self.setId, G, eo, log)
+        args = (Mw, self.gVO, self.gFO, self.ms_proj, self.pal, self.setId, G, eo, log)
         kw = dict(state=state, proj=self.proj, it0=it0)
         if method == 'momentum':
             from relax_momentum import MomentumRelaxer
@@ -295,13 +302,13 @@ class CoarseRelaxSession:
         return ExplicitRelaxer(*args, **kw)
 
 
-def coarse_subdiv_relax_export(B, C, ms, cfg, maxObjVerts, objPath, log=None, anc=None, on_relaxer=None):
+def coarse_subdiv_relax_export(B, C, ms, cfg, maxObjVerts, objPath, log=None, anc=None, on_relaxer=None, refiner=None):
     """Relaxes C's vertices on the fine mesh (B.fineV / B.fineF = gVO / gFO) and
     writes the result to objPath. Returns (M, report, q0, q1).
     on_relaxer(sess, rel) (Python-only): called after the relaxer's initialization,
     before its first step (run_relax.py exports the relaxation input there)."""
     log = log or log_util.log
-    sess = CoarseRelaxSession(B, C, ms, log, anc)
+    sess = CoarseRelaxSession(B, C, ms, log, anc, refiner)
     method = cfg.method
     isExplicit = method == 'explicit'
     Vseed = sess.Vseed

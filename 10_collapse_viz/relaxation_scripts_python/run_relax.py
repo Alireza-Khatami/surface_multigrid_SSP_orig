@@ -146,6 +146,9 @@ def parse_args(argv=None):
     p.add_argument('--radii_tol_touch', type=float, default=1e-3)
     p.add_argument('--delaunay_scope', default='sheet', choices=['sheet', 'face'])
     p.add_argument('--no_input_ply', action='store_true')
+    p.add_argument('--sharp_features', default=None, help='.mesh_features (MATStruct): project the samples of the boundary structs onto '
+                   'the sharp polyline of the surface mesh instead of the MAT boundary chord (sharp_boundary.py); needs --sharp_surface')
+    p.add_argument('--sharp_surface', default=None, help='the surface mesh the .mesh_features ids index (*_scaled_sf.obj), same frame as the MAT')
     p.add_argument('--no_sheet_mode', default='sheet', choices=['sheet', 'fixed', 'global'],
                    help='samples with no sheet id (fine faces in no sheet): sheet = slide inside the no-sheet '
                    'faces only (default); fixed = never projected, kept at their seeds; global = project onto '
@@ -311,6 +314,12 @@ def main(argv=None):
         a.noSheetBorder = add_no_sheet_borders(ms, B.fineF)
         log('[run_relax] no-sheet faces: %d unlabelled open edges -> pseudo boundary id %d'
             % (a.noSheetBorder[1], a.noSheetBorder[0]))
+    refiner = None
+    if a.sharp_features:
+        if not a.sharp_surface:
+            raise SystemExit('--sharp_features needs --sharp_surface')
+        from sharp_boundary import SharpBoundary
+        refiner = SharpBoundary(B, ms, a.sharp_features, a.sharp_surface, log, skip_ids=(a.noSheetBorder[0],))
     # is the coarse -> fine map bijective? (check_c2f_bijective.py; diagnostic, never fails the run)
     bij, bijRef, bijFold = {}, None, None
     try:
@@ -335,11 +344,18 @@ def main(argv=None):
 
         def on_rel(sess, rel):
             held['sess'] = sess
-            if not a.no_input_ply:
+            if refiner is not None and not a.no_input_ply:
+                log('[run_relax] relax_input PLYs are not written with --sharp_features')
+            elif not a.no_input_ply:
                 export_relax_input(os.path.join(out_dir, 'relax_input'), '_' + stem, B, C, sess, rel,
                                    'experiment %s' % os.path.basename(os.path.normpath(out_dir)))
         M, R, q0, q1 = coarse_subdiv_relax_export(B, C, ms, cfg, a.subdiv_obj_max_verts, objPath, log,
-                                                  on_relaxer=on_rel)
+                                                  on_relaxer=on_rel, refiner=refiner)
+        sess = held['sess']
+        if refiner is not None:   # back to the input fine triangles for the .sdt and the statistics
+            from sharp_boundary import orig_views
+            sess, M = orig_views(sess, M, refiner)
+        held['sess'] = sess
         # the relaxed correspondence in the collapse_viz_bin .sdt format (sdt_io.py)
         sdtPath = out('coarse_subdiv_relaxed_', '.sdt')
         nReq = a.equal_area_samples if a.equal_area_samples > 0 else a.n_coarse_subdiv_samples
