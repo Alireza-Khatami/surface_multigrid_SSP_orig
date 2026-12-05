@@ -254,7 +254,7 @@ class SharpBoundary:
                 else:
                     FOr.append(list(ids)); self.parent.append(f); lst.append(len(FOr) - 1)
             d['faces'] = lst
-        self.VO =np.vstack([VO, self.newV]) if len(self.newV) else VO.copy()
+        self.VO = np.vstack([VO, self.newV]) if len(self.newV) else VO.copy()
         self.FO = np.array(FOr, dtype=np.int64)
         self.parent = np.array(self.parent, dtype=np.int64)
         self.E = subdiv_unique_edges(self.FO)
