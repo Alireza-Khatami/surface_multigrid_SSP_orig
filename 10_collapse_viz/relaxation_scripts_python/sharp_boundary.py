@@ -76,6 +76,12 @@ class SharpBoundary:
         if far.any():
             raise SharpBoundaryError('%d of %d boundary MAT edges have an endpoint more than %g x diag from every sharp edge (max %.3g)'
                                      % (int(far.sum()), len(ed), tol, float(np.maximum(da, db).max() / diag)))
+        # boundary edges that no fine triangle contains (1-D parts of the MAT): no sample or face can lie on them, so they get no polyline / fan;
+        # the check above (both ends on a sharp edge) still holds for them
+        onface = {(min(int(FO[f, c]), int(FO[f, (c + 1) % 3])), max(int(FO[f, c]), int(FO[f, (c + 1) % 3]))) for f in range(nF) for c in range(3)}
+        has_face = np.array([(int(a), int(b)) in onface for a, b in ed], dtype=bool)
+        self.n_faceless = int((~has_face).sum())
+        ed, ia, ib = ed[has_face], ia[has_face], ib[has_face]
         ends = np.unique(S[np.r_[ia, ib]].ravel())
         row = {int(v): k for k, v in enumerate(ends)}
         D, pred = dijkstra(G, indices=ends, directed=False, return_predecessors=True)
@@ -170,8 +176,8 @@ class SharpBoundary:
         self.edge_to_orig = np.array([piece.get((int(a), int(b)), e0.get((int(a), int(b)), -1)) for a, b in self.E.tolist()], dtype=np.int64)
         r = np.array(ratios)
         log('[sharp_boundary] %d boundary MAT edges on the sharp edges of %s (%d edges): polyline / chord median %.3f p95 %.3f max %.3f; '
-            '%d fine triangles fanned into %d, %d polyline vertices added'
-            % (len(ed), surface_obj, len(S), np.median(r), np.percentile(r, 95), r.max(), len(self.tri), len(self.FO) - nF + len(self.tri), len(self.newV)))
+            '%d fine triangles fanned into %d, %d polyline vertices added; %d faceless boundary edges without polyline'
+            % (len(ed), surface_obj, len(S), np.median(r), np.percentile(r, 95), r.max(), len(self.tri), len(self.FO) - nF + len(self.tri), len(self.newV), self.n_faceless))
 
     # ---- structs of the refined mesh (for the Projector)
     def refined_ms(self, ms):
