@@ -83,6 +83,16 @@ def _split_triangle(f, cs, sides, Vall):
     return subs, collapsed
 
 
+def read_features(path):
+    """.mesh_features: [convex] / [concave] sections of 'v0 v1' surface-mesh edges -> (n, 2) array"""
+    E = []
+    for ln in open(path):
+        ln = ln.strip()
+        if ln and not ln.startswith('['):
+            E.append([int(x) for x in ln.split()])
+    return np.array(E, dtype=np.int64).reshape(-1, 2)
+
+
 class SharpBoundary:
     def __init__(self, B, ms, features_path, surface_obj, log, skip_ids=(), tol=1e-3, max_ratio=4.0):
         self.log = log
