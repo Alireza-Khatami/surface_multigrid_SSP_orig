@@ -22,6 +22,8 @@ from obj_io import read_obj
 from subdiv_mesh import subdiv_unique_edges
 
 DUP_TOL = 1e-9   # x diag: polyline points closer than this to the previous one are dropped
+SNAP_TOL = 1e-4  # x diag: interior polyline points this close to an end of an edge of a two / three boundary edge triangle are dropped
+COLLAPSE = 1e-3  # a two / three boundary edge triangle whose polyline polygon has less than this x the triangle's area is collapsed onto the sharp curve
 
 
 class SharpBoundaryError(RuntimeError):
@@ -33,45 +35,52 @@ def _split_triangle(f, cs, sides, Vall):
     (corner i -> corner i+1; a straight side is the two corner ids with fractions 0, 1). The domain is the input triangle: its boundary points are the
     corners and the polyline vertices at their arc fractions (barycentric rows). The polygon of those points is triangulated by ear clipping, always the
     ear whose IMAGE triangle (Vall positions) has the best shape, an ear only if its domain triangle is non-degenerate and positively oriented and
-    its image has the normal of the input triangle (no flip). Returns [(domain barycentrics (3, 3), vertex ids (3,))], in the orientation of the input
-    triangle. The map is linear on each sub-triangle: arc fractions on the polyline sides, the identity on the straight sides."""
+    its image has the normal of the input triangle (no flip); a COLLAPSED triangle (polygon area < COLLAPSE x the triangle's) has no such triangulation and
+    is triangulated without the flip test. Returns ([(domain barycentrics (3, 3), vertex ids (3,))], collapsed), in the orientation of the input triangle. The map is linear on each sub-triangle: arc fractions on the polyline sides, the identity on the straight sides."""
     pts = []
     for i, (ids, frac) in enumerate(sides):
         for j in range(len(ids) - 1):
             t = float(frac[j]); w = np.zeros(3); w[i] = 1.0 - t; w[(i + 1) % 3] = t
             pts.append((int(ids[j]), w))
     nT = np.cross(Vall[cs[1]] - Vall[cs[0]], Vall[cs[2]] - Vall[cs[0]])
-    L = list(range(len(pts))); subs = []
-    while True:
-        n = len(L); best = None
+    loop = Vall[[p[0] for p in pts]]
+    area = 0.5 * np.linalg.norm(sum(np.cross(a, b) for a, b in zip(loop, np.roll(loop, -1, axis=0))))
+    collapsed = area < COLLAPSE * 0.5 * np.linalg.norm(nT)      # the corners lie on one sharp curve: the sides run back and forth along it, no positively oriented triangulation exists
+    dead = set()
+
+    def ears(L):
+        n = len(L); out = []
         for i in range(n):
             a, b, c = L[i - 1], L[i], L[(i + 1) % n]
             dom = np.array([pts[a][1], pts[b][1], pts[c][1]])
-            if np.linalg.det(dom) <= 1e-12:
+            dd = np.linalg.det(dom)
+            if dd <= 1e-12 or (n > 3 and dd >= 1.0 - 1e-9):      # degenerate / wrong orientation, or an ear that would leave nothing but collinear points
                 continue
             ids = [pts[a][0], pts[b][0], pts[c][0]]; p = Vall[ids]
             nn = np.cross(p[1] - p[0], p[2] - p[0])
-            if nn @ nT <= 1e-12 * (nT @ nT):
+            if not collapsed and nn @ nT <= 1e-12 * (nT @ nT):   # flipped image
                 continue
             q = np.linalg.norm(nn) / max(((p[1] - p[0]) ** 2).sum() + ((p[2] - p[1]) ** 2).sum() + ((p[0] - p[2]) ** 2).sum(), 1e-300)
-            if best is None or q > best[0]:
-                best = (q, i, dom, ids)
-        if best is None:
-            raise SharpBoundaryError('fine triangle %d (two or three boundary MAT edges): no triangulation of its polyline polygon without a flipped triangle' % f)
-        subs.append((best[2], best[3]))
-        if n == 3:
-            return subs
-        L.pop(best[1])
+            out.append((-q, i, dom, ids))
+        return sorted(out, key=lambda t: (t[0], t[1]))             # best image shape first, deterministic
 
+    def solve(L):
+        key = tuple(L)
+        if key in dead:
+            return None
+        for _, i, dom, ids in ears(L):
+            if len(L) == 3:
+                return [(dom, ids)]
+            rest = solve(L[:i] + L[i + 1:])
+            if rest is not None:
+                return [(dom, ids)] + rest
+        dead.add(key)
+        return None
 
-def read_features(path):
-    """.mesh_features: [convex] / [concave] sections of 'v0 v1' surface-mesh edges -> (n, 2) array"""
-    E = []
-    for ln in open(path):
-        ln = ln.strip()
-        if ln and not ln.startswith('['):
-            E.append([int(x) for x in ln.split()])
-    return np.array(E, dtype=np.int64).reshape(-1, 2)
+    subs = solve(list(range(len(pts))))
+    if subs is None:
+        raise SharpBoundaryError('fine triangle %d (two or three boundary MAT edges): no triangulation of its polyline polygon without a flipped triangle' % f)
+    return subs, collapsed
 
 
 class SharpBoundary:
@@ -166,16 +175,27 @@ class SharpBoundary:
                 x, y = int(FO[f, c]), int(FO[f, (c + 1) % 3])
                 key2f.setdefault((min(x, y), max(x, y)), []).append(f)
         self.tri = {}       # f -> dict(ka, kb, kc positions in FO[f], edge, swap, fans: list of (corner ids), flip)
+        fedges = {}         # fine triangle -> its boundary edges that have a polyline
+        for e in self.poly:
+            for f in key2f.get(e, []):
+                fedges.setdefault(f, []).append(e)
+        # edges of triangles with two or three boundary edges: two polylines that meet at a corner start with the same sharp vertex (the corner is a MAT
+        # vertex a hair off the curve), which pinches the polygon of the triangle to zero width. Interior polyline points closer than SNAP_TOL x diag to
+        # an end are dropped (that is 10 x below the tolerance the ends are matched to the sharp edges with).
+        for f, es in fedges.items():
+            if len(es) > 1:
+                for e in es:
+                    pts, frac = self.poly[e]
+                    keep = [0] + [i for i in range(1, len(pts) - 1) if np.linalg.norm(pts[i] - pts[0]) > SNAP_TOL * diag and np.linalg.norm(pts[i] - pts[-1]) > SNAP_TOL * diag] + [len(pts) - 1]
+                    if len(keep) < len(pts):
+                        pts = pts[keep]; cum = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))]
+                        self.poly[e] = (pts, cum / cum[-1])
         newV = []
         self.edge_pts = {}  # edge -> vertex ids along it (A, new..., B)
         for e, (pts, frac) in self.poly.items():
             ids = [e[0]] + [nV + len(newV) + i for i in range(len(pts) - 2)] + [e[1]]
             newV.extend(pts[1:-1])
             self.edge_pts[e] = ids
-        fedges = {}         # fine triangle -> its boundary edges that have a polyline
-        for e in self.poly:
-            for f in key2f.get(e, []):
-                fedges.setdefault(f, []).append(e)
         Vall = np.vstack([VO, np.array(newV).reshape(-1, 3)])
         self.multi = {}     # f -> dict(subs=[(domain barycentrics (3, 3), vertex ids (3,))], inv, faces): triangles with two or three boundary edges
         for f, es in fedges.items():
@@ -197,8 +217,8 @@ class SharpBoundary:
                         sides.append((ids, frac))
                     else:
                         sides.append(([p, q], np.array([0.0, 1.0])))
-                subs = _split_triangle(f, cs, sides, Vall)
-                self.multi[f] = dict(subs=subs, inv=[np.linalg.inv(dom) for dom, _ in subs])
+                subs, collapsed = _split_triangle(f, cs, sides, Vall)
+                self.multi[f] = dict(subs=subs, inv=[np.linalg.inv(dom) for dom, _ in subs], collapsed=collapsed)
         self.nV, self.nF, self.newV = nV, nF, np.array(newV).reshape(-1, 3)
         # refined mesh: the first fan triangle keeps the slot of the parent face, the others are appended
         FOr = [list(map(int, f)) for f in FO]
@@ -239,8 +259,8 @@ class SharpBoundary:
         self.edge_to_orig = np.array([piece.get((int(a), int(b)), e0.get((int(a), int(b)), -1)) for a, b in self.E.tolist()], dtype=np.int64)
         r = np.array(ratios)
         log('[sharp_boundary] %d boundary MAT edges on the sharp edges of %s (%d edges): polyline / chord median %.3f p95 %.3f max %.3f; '
-            '%d fine triangles fanned (%d with two or three boundary edges, subdivided) into %d, %d polyline vertices added; %d faceless boundary edges without polyline'
-            % (len(ed), surface_obj, len(S), np.median(r), np.percentile(r, 95), r.max(), len(self.tri) + len(self.multi), len(self.multi),
+            '%d fine triangles fanned (%d with two or three boundary edges, subdivided, %d of them collapsed onto the sharp curve) into %d, %d polyline vertices added; %d faceless boundary edges without polyline'
+            % (len(ed), surface_obj, len(S), np.median(r), np.percentile(r, 95), r.max(), len(self.tri) + len(self.multi), len(self.multi), sum(d['collapsed'] for d in self.multi.values()),
                len(self.FO) - nF + len(self.tri) + len(self.multi), len(self.newV), self.n_faceless))
 
     # ---- structs of the refined mesh (for the Projector)
