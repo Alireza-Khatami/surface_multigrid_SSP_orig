@@ -367,15 +367,23 @@ class ExplicitRelaxer:
                   & hasTarget[setId]).astype(np.uint8)
         if hold is not None:
             isFree &= (np.asarray(hold) == 0).astype(np.uint8)
+        tested = []
         for i in np.nonzero(isFree)[0].tolist():
             r = project(PJ, setId[i], X[i, 0], X[i, 1], X[i, 2], face[i], edge[i], NO_TRACE)
             dx, dy, dz = r[5] - X[i, 0], r[6] - X[i, 1], r[7] - X[i, 2]
+            tested.append((np.sqrt((dx * dx + dy * dy) + dz * dz) / diag, i))
             if np.sqrt((dx * dx + dy * dy) + dz * dz) > 1e-12 * diag:
                 isFree[i] = 0
                 R.seedOffStructure += 1
                 if R.seedOffStructure <= 10:
                     log('[relax_explicit]   seed %d off structure: set %d role %d face %d edge %d, moved %.3g x diag on projection, bary %s'
                         % (i, setId[i], G.role[i], face[i], edge[i], np.sqrt((dx * dx + dy * dy) + dz * dz) / diag, np.round(bary[i], 6).tolist()))
+        if tested:
+            dd = np.array([t[0] for t in tested])
+            log('[relax_explicit] seed re-projection (moved, x diag): %d seeds tested, max %.3g, > 1e-15: %d, > 1e-14: %d, > 1e-13: %d, > 1e-12 (off structure): %d'
+                % (len(dd), dd.max(), int((dd > 1e-15).sum()), int((dd > 1e-14).sum()), int((dd > 1e-13).sum()), int((dd > 1e-12).sum())))
+            for dist, i in sorted(tested, reverse=True)[:5]:
+                log('[relax_explicit]   top seed %d: set %d role %d face %d edge %d moved %.3g bary %s' % (i, setId[i], G.role[i], face[i], edge[i], dist, np.round(bary[i], 6).tolist()))
         # a connected group of free vertices that nothing fixed pulls on: pin its lowest-index vertex
         R.nPinned = self._pin(isFree)
         self.isFree = isFree
