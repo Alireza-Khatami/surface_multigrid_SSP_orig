@@ -373,6 +373,9 @@ class ExplicitRelaxer:
             if np.sqrt((dx * dx + dy * dy) + dz * dz) > 1e-12 * diag:
                 isFree[i] = 0
                 R.seedOffStructure += 1
+                if R.seedOffStructure <= 10:
+                    log('[relax_explicit]   seed %d off structure: set %d role %d face %d edge %d, moved %.3g x diag on projection, bary %s'
+                        % (i, setId[i], G.role[i], face[i], edge[i], np.sqrt((dx * dx + dy * dy) + dz * dz) / diag, np.round(bary[i], 6).tolist()))
         # a connected group of free vertices that nothing fixed pulls on: pin its lowest-index vertex
         R.nPinned = self._pin(isFree)
         self.isFree = isFree
