@@ -153,6 +153,9 @@ def parse_args(argv=None):
     p.add_argument('--inside_laplacian_push', default=None, metavar='SURFACE_OBJ', help='OFF by default. Push vertices whose candidate is outside the solid back inside along '
                    'a Laplacian choice of cell, folds allowed only in a band (inside_laplacian_push.py); the surface mesh the MAT was computed from')
     p.add_argument('--inside_laplacian_flip', action='store_true', help='with --inside_laplacian_push: flip the long edge of each degenerate face after the relaxation')
+    p.add_argument('--boundary_margin_push', action='store_true', help='OFF by default. Push free sheet vertices away from the open boundary edges, the closer the more (exponential), as a margin constraint on the fine triangle (boundary_margin_push.py)')
+    p.add_argument('--bmp_alpha', type=float, default=0.5, help='boundary_margin_push: margin at distance 0, in median edges')
+    p.add_argument('--bmp_lambda', type=float, default=2.0, help='boundary_margin_push: decay length of the exponential, in median edges')
     p.add_argument('--no_sheet_mode', default='sheet', choices=['sheet', 'fixed', 'global'],
                    help='samples with no sheet id (fine faces in no sheet): sheet = slide inside the no-sheet '
                    'faces only (default); fixed = never projected, kept at their seeds; global = project onto '
@@ -251,6 +254,9 @@ def main(argv=None):
     if a.inside_laplacian_push:
         import inside_laplacian_push
         inside_laplacian_push.install(a.inside_laplacian_push, a.matstruct_path, flip=a.inside_laplacian_flip)
+    if a.boundary_margin_push:
+        import boundary_margin_push
+        boundary_margin_push.install(a.bmp_alpha, a.bmp_lambda)
     cfg = config_from_args(a)
     set_no_sheet_mode(a.no_sheet_mode)
     out_dir = a.output_dir
