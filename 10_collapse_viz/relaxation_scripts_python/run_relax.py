@@ -148,6 +148,7 @@ def parse_args(argv=None):
     p.add_argument('--no_input_ply', action='store_true')
     p.add_argument('--sharp_features', default=None, help='.mesh_features (MATStruct): project the samples of the boundary structs onto '
                    'the sharp polyline of the surface mesh instead of the MAT boundary chord (sharp_boundary.py); needs --sharp_surface')
+    p.add_argument('--sharp_endpoint_snap', action='store_true', help='OFF by default; with --sharp_features: first move the end points of the boundary MAT edges onto the sharp edges (sharp_endpoint_snap.py); build_s2p.py needs the same flag')
     p.add_argument('--sharp_surface', default=None, help='the surface mesh the .mesh_features ids index (*_scaled_sf.obj), same frame as the MAT')
     p.add_argument('--inside_laplacian_push', default=None, metavar='SURFACE_OBJ', help='OFF by default. Push vertices whose candidate is outside the solid back inside along '
                    'a Laplacian choice of cell, folds allowed only in a band (inside_laplacian_push.py); the surface mesh the MAT was computed from')
@@ -321,10 +322,14 @@ def main(argv=None):
         log('[run_relax] no-sheet faces: %d unlabelled open edges -> pseudo boundary id %d'
             % (a.noSheetBorder[1], a.noSheetBorder[0]))
     refiner = None
+    if a.sharp_endpoint_snap and not a.sharp_features:
+        raise SystemExit('--sharp_endpoint_snap needs --sharp_features')
     if a.sharp_features:
         if not a.sharp_surface:
             raise SystemExit('--sharp_features needs --sharp_surface')
         from sharp_boundary import SharpBoundary
+        if a.sharp_endpoint_snap:
+            import sharp_endpoint_snap; sharp_endpoint_snap.install()
         refiner = SharpBoundary(B, ms, a.sharp_features, a.sharp_surface, log, skip_ids=(a.noSheetBorder[0],))
     # is the coarse -> fine map bijective? (check_c2f_bijective.py; diagnostic, never fails the run)
     bij, bijRef, bijFold = {}, None, None
