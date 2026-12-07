@@ -149,6 +149,9 @@ def parse_args(argv=None):
     p.add_argument('--sharp_features', default=None, help='.mesh_features (MATStruct): project the samples of the boundary structs onto '
                    'the sharp polyline of the surface mesh instead of the MAT boundary chord (sharp_boundary.py); needs --sharp_surface')
     p.add_argument('--sharp_surface', default=None, help='the surface mesh the .mesh_features ids index (*_scaled_sf.obj), same frame as the MAT')
+    p.add_argument('--inside_laplacian_push', default=None, metavar='SURFACE_OBJ', help='OFF by default. Push vertices whose candidate is outside the solid back inside along '
+                   'a Laplacian choice of cell, folds allowed only in a band (inside_laplacian_push.py); the surface mesh the MAT was computed from')
+    p.add_argument('--inside_laplacian_flip', action='store_true', help='with --inside_laplacian_push: flip the long edge of each degenerate face after the relaxation')
     p.add_argument('--no_sheet_mode', default='sheet', choices=['sheet', 'fixed', 'global'],
                    help='samples with no sheet id (fine faces in no sheet): sheet = slide inside the no-sheet '
                    'faces only (default); fixed = never projected, kept at their seeds; global = project onto '
@@ -244,6 +247,9 @@ def write_clamp_csv(C, path):
 
 def main(argv=None):
     a = parse_args(argv)
+    if a.inside_laplacian_push:
+        import inside_laplacian_push
+        inside_laplacian_push.install(a.inside_laplacian_push, a.matstruct_path, flip=a.inside_laplacian_flip)
     cfg = config_from_args(a)
     set_no_sheet_mode(a.no_sheet_mode)
     out_dir = a.output_dir
