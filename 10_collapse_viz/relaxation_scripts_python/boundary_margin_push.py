@@ -1,16 +1,13 @@
-"""Optional rule for the momentum relaxation (run_relax.py --boundary_margin_push), OFF by default.
-Each iteration, after the momentum candidate p_i of a free sheet vertex is known: d_i = distance of p_i to the closest open boundary edge of the mesh, u_i = unit direction away from it,
-m_i = ALPHA x median edge x exp(-d_i / (LAMBDA x median edge)). The vertex takes the cell of its fine triangle (grid GN) nearest to p_i with u_i . (x - p_i) >= m_i (the cell with the largest
-u_i . (x - p_i) if none). With d_i, u_i frozen the constraint is linear in the position, so it is linear in the barycentric address (the half-space of the QP in 4.18 of
-md_files/centre_outside_unfixed_2026-12-06/centre_outside_unfixed.md). Boundary and edge-carrier vertices are not touched."""
-import time
+"""Optional rule for the momentum relaxation (run_relax.py --boundary_margin_push), OFF by default. Doc: md_files/boundary_margin_push_2026-12-07/boundary_margin_push.md
+Before the relaxation, once: d_i0 = distance of every free sheet vertex's ORIGINAL position (its seed on the original MAT face) to the closest open boundary edge, u_i = unit direction away from
+that edge, w_i = exp(-d_i0 / (LAMBDA x median edge)). Both stay fixed. Each iteration the momentum candidate p_i moves by ALPHA x median edge x w_i along u_i and is clipped to the vertex's
+fine triangle (barycentric address b clamped to the simplex, position = projector.interp3 of b). Boundary, edge-carrier and junction vertices are not touched."""
 import numpy as np
 import scipy.spatial as sp
 
 import relax_momentum as RM
-from inside_laplacian_push import G, interp
 
-ALPHA, LAMBDA, CUTOFF = 0.5, 2.0, 0.02      # push (median edges) at d = 0, decay length (median edges), weights below CUTOFF are skipped
+ALPHA, LAMBDA, CUTOFF = 0.15, 1.0, 0.02      # push in median edges at distance 0, decay length in median edges, vertices with a weight below CUTOFF are not pushed
 CUR = {}
 
 
@@ -23,37 +20,41 @@ def boundary_samples(F, X, step):
     return a[r] + t[:, None] * (bb - a)[r]
 
 
-def push(R, alpha, lam):
-    if "med" not in CUR:
-        T = R.X[R.Fi]; CUR["med"] = float(np.median(np.linalg.norm(T[:, 0] - T[:, 1], axis=1)))
-    med = CUR["med"]; bs = boundary_samples(R.Fi, R.X, 0.5 * med)
-    if not len(bs): return
-    lst = R.lst[(R.nEdge[R.lst] < 0) & (R.nFace[R.lst] >= 0)]; P = R.nX[lst]
-    tree = sp.cKDTree(bs); d, k = tree.query(P)
-    sel = d < lam * med * np.log(1.0 / CUTOFF)
-    lst, P, d, k = lst[sel], P[sel], d[sel], k[sel]
-    if not len(lst): CUR["n"] = 0; return
-    u = P - bs[k]; nu = np.linalg.norm(u, axis=1); ok = nu > 1e-12 * med; lst, P, d, u, nu = lst[ok], P[ok], d[ok], u[ok], nu[ok]; u /= nu[:, None]
-    m = alpha * med * np.exp(-d / (lam * med)); moved = np.zeros(len(lst)); nofeas = 0
-    Tr = R.proj.VO[R.proj.FO[R.nFace[lst]]]                                   # (K, 3, 3) corners of each vertex's fine triangle
-    for j, i in enumerate(lst):
-        pos = interp(Tr[j], G)     # (NG, 3)
-        s = (pos - P[j]) @ u[j]; feas = s >= m[j]
-        if feas.any():
-            v = np.flatnonzero(feas); c = v[((pos[v] - P[j]) ** 2).sum(1).argmin()]
-        else: c = int(s.argmax()); nofeas += 1
-        R.nBary[i] = G[c]; R.nX[i] = pos[c]; moved[j] = np.linalg.norm(pos[c] - P[j]) / med
+def interp(Tr, b):
+    """projector.interp3 operation order (the relaxer's consistency check compares positions exactly); Tr (K,3,3), b (K,3)"""
+    return (b[:, 0:1] * Tr[:, 0] + b[:, 1:2] * Tr[:, 1]) + b[:, 2:3] * Tr[:, 2]
+
+
+def setup(R, alpha, lam):
+    T = R.X[R.Fi]; med = float(np.median(np.linalg.norm(T[:, 0] - T[:, 1], axis=1))); bs = boundary_samples(R.Fi, R.X, 0.5 * med)
+    lst = R.lst[(R.nEdge[R.lst] < 0) & (R.nFace[R.lst] >= 0)]
+    d, k = sp.cKDTree(bs).query(R.X[lst]); w = np.exp(-d / (lam * med)); u = R.X[lst] - bs[k]; nu = np.linalg.norm(u, axis=1)
+    ok = (w >= CUTOFF) & (nu > 1e-12 * med); lst, d, w, u, nu = lst[ok], d[ok], w[ok], u[ok], nu[ok]
+    CUR.update(med=med, lst=lst, step=(alpha * med * w)[:, None] * (u / nu[:, None]))
+    print(f"[boundary_margin] fixed once from the original positions: {len(bs)} boundary samples, {len(lst)} of {len(R.lst)} free vertices pushed (distance p50 {np.median(d) / med:.3g} max {d.max() / med:.3g} median edges, "
+          f"push {alpha} x exp(-d / ({lam} x median edge)) median edges, p50 {np.median(alpha * w):.3g}), median edge {med:.4g}", flush=True)
+
+
+def push(R):
+    lst, step = CUR["lst"], CUR["step"]
+    for a in range(0, len(lst), 20000):
+        s = slice(a, a + 20000); i = lst[s]; Tr = R.proj.VO[R.proj.FO[R.nFace[i]]]; e1, e2 = Tr[:, 1] - Tr[:, 0], Tr[:, 2] - Tr[:, 0]
+        g11, g12, g22 = (e1 * e1).sum(1), (e1 * e2).sum(1), (e2 * e2).sum(1); r1, r2 = (e1 * step[s]).sum(1), (e2 * step[s]).sum(1); det = g11 * g22 - g12 ** 2
+        ok = det > 1e-300; det = np.where(ok, det, 1.0)
+        d1, d2 = np.where(ok, (g22 * r1 - g12 * r2) / det, 0.0), np.where(ok, (g11 * r2 - g12 * r1) / det, 0.0)      # in-plane barycentric change of the step
+        b = R.nBary[i].copy(); b[:, 1] += d1; b[:, 2] += d2; b[:, 0] -= d1 + d2
+        b = np.maximum(b, 0.0); b /= b.sum(1, keepdims=True)
+        R.nBary[i] = b; R.nX[i] = interp(Tr, b)
     R.move[lst] = np.linalg.norm(R.nX[lst] - R.X[lst], axis=1)
-    CUR.update(n=len(lst), nofeas=nofeas, moved=moved, d=d / med)
 
 
 def install(alpha=ALPHA, lam=LAMBDA):
     orig = RM.MomentumRelaxer._propose
 
     def propose(self, trace):
-        orig(self, trace); t0 = time.time(); push(self, alpha, lam)
+        orig(self, trace)
+        if "lst" not in CUR: setup(self, alpha, lam)
+        before = self.nX[CUR["lst"]].copy(); push(self); mv = np.linalg.norm(self.nX[CUR["lst"]] - before, axis=1) / CUR["med"]
         if self.it in (1, 2, 5, 10, 50, 100, 200, 300):
-            mv = CUR.get("moved", np.zeros(0))
-            print(f"[boundary_margin] it {self.it}: vertices within the cutoff {CUR.get('n')}, no feasible cell {CUR.get('nofeas')}, move / median edge: "
-                  + ("p50 %.3g p90 %.3g max %.3g" % (*np.percentile(mv, [50, 90]), mv.max()) if len(mv) else "none") + f" ({time.time() - t0:.1f}s)", flush=True)
+            print(f"[boundary_margin] it {self.it}: move of the candidate / median edge: p50 {np.median(mv):.3g} p90 {np.percentile(mv, 90):.3g} max {mv.max():.3g}", flush=True)
     RM.MomentumRelaxer._propose = propose
