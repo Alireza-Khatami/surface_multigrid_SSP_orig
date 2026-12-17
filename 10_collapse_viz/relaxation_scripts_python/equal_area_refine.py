@@ -276,12 +276,16 @@ def refine_equal_area(VO, FO, Astar, maxFaces=50000000, maxVerts=None):
 
 
 def check_cover(VO, FO, R):
-    """Per coarse face, the refined faces cover its area."""
+    """Per coarse face, the refined faces cover its area; error measured against the longest edge squared
+    (a near-collinear face has area ~0 but its rounding error scales with L^2)."""
     a0 = tri_areas(VO, FO)
     a1 = np.bincount(R.faceOrig, tri_areas(R.V, R.F), minlength=FO.shape[0])
-    rel = np.abs(a1 - a0) / np.maximum(a0, 1e-300)
+    P = VO[FO]
+    L2 = np.maximum.reduce([((P[:, 1] - P[:, 0]) ** 2).sum(1), ((P[:, 2] - P[:, 1]) ** 2).sum(1),
+                            ((P[:, 0] - P[:, 2]) ** 2).sum(1)])
+    rel = np.abs(a1 - a0) / np.maximum(L2, 1e-300)
     if rel.max() > 1e-9:
-        _fail('refined faces do not cover their coarse face (rel. area error %.3g)' % rel.max())
+        _fail('refined faces do not cover their coarse face (area error / longest edge^2 %.3g)' % rel.max())
 
 
 def area_stats(a):
