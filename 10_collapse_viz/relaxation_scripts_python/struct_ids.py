@@ -161,7 +161,11 @@ def coarse_matstruct(B, ms, anc):
     for f in range(FC):
         for c in range(3):
             onFace[CF[f][c]] = True
-    fineCurveEdges = inside = noOwner = notCoarseEdge = toNoFace = 0
+    fineFaceEdges = set()   # edges of the fine mesh that lie on a face; a curve edge not in it is a faceless (stale chain) edge
+    for t in np.asarray(B.fineF).tolist():
+        for c in range(3):
+            fineFaceEdges.add(matstruct_edge_key(t[c], t[(c + 1) % 3]))
+    fineCurveEdges = inside = noOwner = notCoarseEdge = toNoFace = staleEdge = 0
     edgeIds = {}
     for e0, e1 in ms.maEdges:
         ids = ms.edgeIds.get(matstruct_edge_key(e0, e1))
@@ -183,6 +187,11 @@ def coarse_matstruct(B, ms, anc):
                 # can lie on it, so it carries no IDs for the subdivided surface
                 toNoFace += 1
                 continue
+            if matstruct_edge_key(e0, e1) not in fineFaceEdges:
+                # a faceless edge (stale chain, handled by the stale-chain steps) between two coarse vertices that are both on
+                # coarse faces: no coarse edge is needed, it carries no IDs for the subdivided surface
+                staleEdge += 1
+                continue
             notCoarseEdge += 1
             continue
         edgeIds.setdefault(key, []).extend(ids)
@@ -197,9 +206,10 @@ def coarse_matstruct(B, ms, anc):
     cms.edgeIds = edgeIds
     log('[coarse_subdiv_relax] coarse struct IDs: %d vertices (%d differ from the fine vertex\'s IDs), %d faces, '
           '%d curve edges from %d fine curve edges (%d collapsed inside a coarse vertex, %d without owner, '
-          '%d not a coarse edge, %d to a coarse vertex on no coarse face (1-D MAT part, skipped)); '
+          '%d not a coarse edge, %d to a coarse vertex on no coarse face (1-D MAT part, skipped), '
+          '%d faceless stale-chain edges between two coarse face vertices (skipped)); '
           '%d owner conflicts, %d curve edges whose IDs are not on both endpoints'
-          % (NCE, idsDiffer, FC, len(edgeIds), fineCurveEdges, inside, noOwner, notCoarseEdge, toNoFace,
+          % (NCE, idsDiffer, FC, len(edgeIds), fineCurveEdges, inside, noOwner, notCoarseEdge, toNoFace, staleEdge,
              ownerConflicts, notOnEndpoints))
     if idsDiffer or noOwner or notCoarseEdge or ownerConflicts or notOnEndpoints:
         raise StructError('[coarse_subdiv_relax] coarse structure IDs are inconsistent (see counts above)')
