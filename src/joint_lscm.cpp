@@ -343,7 +343,7 @@ void joint_lscm_case1_dc(
     int nV      = V_pre.rows();
     int nVjoint = nV + 1;  // slot nV = vi's post-collapse 3D position
 
-    int v_bd = vj;  // vj is always the seam (boundary) vertex in Case 1; vi always collapses into it
+    int v_bd = -1;  // the endpoint on the patch boundary (set below)
 
     // Build Vjoint: rows 0..nV-1 from V_pre, row nV = vi's post position
     MatrixXd Vjoint(nVjoint, 3);
@@ -365,110 +365,34 @@ void joint_lscm_case1_dc(
         UV_post = UV_pre;
     };
 
-    // --- Find T_after / T_before from vj's neighbor list directly ---
-    // vj is always the seam vertex; its neighbor list has -1 at the gap.
-    // The vertices flanking -1 are the two seam endpoints T_after and T_before.
-    // We cannot rely on bdLoop_in alone because:
-    //   (a) it replaces -1 with vi/vj (gap marker that may or may not be present), and
-    //   (b) the junction vertex (Ndv[size-2] / Nsv[0]) is systematically skipped from
-    //       bdLoop yet is often one of the seam gap endpoints.
-    const int infVIdx = -1;
-    // Pick whichever of Nsv/Ndv actually contains the seam gap marker (-1).
-    // vj is the seam vertex so its list (Ndv) should have -1; but verify rather than assume,
-    // since the SSP neighbor-list ordering can put -1 in Nsv when the seam edge is Nsv's last edge.
-    bool nsv_has_gap = false, ndv_has_gap = false;
-    for (int x : Nsv) if (x == infVIdx) { nsv_has_gap = true; break; }
-    for (int x : Ndv) if (x == infVIdx) { ndv_has_gap = true; break; }
-    bool used_Nsv;
-    if (ndv_has_gap && !nsv_has_gap)      used_Nsv = false;  // normal: vj's list has gap
-    else if (nsv_has_gap && !ndv_has_gap) used_Nsv = true;   // inverted: vi's list has gap
-    else if (ndv_has_gap && nsv_has_gap)  used_Nsv = false;  // both have gap → prefer Ndv (vj's list)
-    else { nan_skip("seam marker -1 not found in either neighbor list"); return; }
-    const vector<int>& vj_list = used_Nsv ? Nsv : Ndv;
-
-    // Log the neighbor lists for debugging T1/T2 selection
+    // Glue along the two boundary edges at the patch-boundary endpoint b (T1-b-T2) and
+    // reflect every other patch-boundary vertex. (The old arc was b's fan walk, which ends
+    // at the other collapse endpoint, so the wrong vertices were glued/duplicated.)
+    vector<int> B_glued, B_reflected;
     {
-        FILE* lg = dc_log();
-        fprintf(lg, "[DC1-DBG] vi=%d vj=%d  used_%s as vj_list (size=%d): [",
-                vi, vj, used_Nsv ? "Nsv" : "Ndv", (int)vj_list.size());
-        for (int k = 0; k < (int)vj_list.size(); k++)
-            fprintf(lg, "%s%d", k?",":"", vj_list[k]);
-        fprintf(lg, "]\n");
-        fprintf(lg, "[DC1-DBG] Nsv (size=%d): [", (int)Nsv.size());
-        for (int k = 0; k < (int)Nsv.size(); k++)
-            fprintf(lg, "%s%d", k?",":"", Nsv[k]);
-        fprintf(lg, "]\n");
-        fprintf(lg, "[DC1-DBG] Ndv (size=%d): [", (int)Ndv.size());
-        for (int k = 0; k < (int)Ndv.size(); k++)
-            fprintf(lg, "%s%d", k?",":"", Ndv[k]);
-        fprintf(lg, "]\n");
-        fprintf(lg, "[DC1-DBG] bdLoop_in (size=%d): [", (int)bdLoop_in.size());
-        for (int k = 0; k < (int)bdLoop_in.size(); k++)
-            fprintf(lg, "%s%d", k?",":"", bdLoop_in[k]);
-        fprintf(lg, "]\n");
-        fflush(lg);
-    }
-
-    int gap_k = -1;
-    for (int k = 0; k < (int)vj_list.size(); k++)
-        if (vj_list[k] == infVIdx) { gap_k = k; break; }
-    if (gap_k < 0) { nan_skip("seam marker -1 not found in vj neighbor list"); return; }
-
-    // --- Build B_arc directly from vj_list ---
-    // vj_list is stored as a LINEAR open list: [X0, ..., X_{gap_k-1}, -1, X_{gap_k+1}, ..., X_{n-1}]
-    // The fan arc (non-gap side) goes from T_after = X_{gap_k+1} around to T_before = X_{gap_k-1}.
-    // When gap_k==0 the gap is at the start: T_before wraps to the last element (vj_list.back()),
-    // T_after = vj_list[1].  B_arc = vj_list[1..n-1] (all elements after the -1 at index 0).
-    // In all cases: B_arc = vj_list[gap_k+1 .. n-1]  ++  vj_list[0 .. gap_k-1]
-    //                      = elements after -1, then elements before -1.
-    int n_list = (int)vj_list.size();
-    // T_after and T_before from the circular neighbor list
-    int T_after  = vj_list[(gap_k + 1) % n_list];
-    int T_before = vj_list[(gap_k - 1 + n_list) % n_list];
-
-    fprintf(dc_log(), "[DC1-DBG] gap_k=%d  T_after=%d  T_before=%d  list_last=%d\n",
-            gap_k, T_after, T_before, vj_list.back());
-    fflush(dc_log());
-
-    // Arc: all non-gap elements in order starting from T_after, ending at T_before.
-    vector<int> B_arc;
-    B_arc.reserve(n_list - 1);  // all elements except the -1
-    for (int k = 1; k < n_list; k++)              // elements after -1
-        B_arc.push_back(vj_list[(gap_k + k) % n_list]);
-    // B_arc[0] = T_after, B_arc.back() = T_before
-
-    int n_arc = (int)B_arc.size();
-    // B_arc[0]     = T_after  → pin_left  (-1, 0)
-    // B_arc.back() = T_before → pin_right (+1, 0)
-    // B_arc[1..end-1] = middle outer ring vertices (reflected to bottom sheet)
-
-    if (n_arc < 3) { nan_skip("B arc < 3 vertices (need ≥1 middle vertex to reflect)"); return; }
-
-    vector<int> B_glued    = { B_arc.front(), B_arc.back() };
-    vector<int> B_reflected(B_arc.begin() + 1, B_arc.end() - 1);
-
-    // Push any extra outer-ring vertices from the joint bdLoop that aren't already
-    // in B_glued or B_reflected (e.g. vertices from vj's closed fan not in vi's Nsv arc).
-    // Without this, those vertices share the same UV slot in both DC sheets, creating
-    // an asymmetric Laplacian coupling that breaks y=0 symmetry.
-    {
-        set<int> already(B_glued.begin(), B_glued.end());
-        already.insert(B_reflected.begin(), B_reflected.end());
-        for (int i = 0; i < (int)bdLoop_in.size(); i++) {
-            int v = bdLoop_in(i);
-            if (v != vi && v != vj && !already.count(v)) {
-                B_reflected.push_back(v);
-                already.insert(v);
-            }
-        }
+        VectorXi loop_e;
+        igl::boundary_loop(FUV_pre, loop_e);
+        const int nl = (int)loop_e.size();
+        int nbe = 0;
+        { map<pair<int,int>,int> ec;
+          for (int r = 0; r < FUV_pre.rows(); r++) for (int c = 0; c < 3; c++) {
+              int x = FUV_pre(r,c), y = FUV_pre(r,(c+1)%3); if (x > y) swap(x,y); ec[{x,y}]++; }
+          for (auto & kv : ec) if (kv.second == 1) nbe++; }
+        if (nl != nbe) { nan_skip("patch boundary is not a single loop"); return; }
+        int ib = -1, nb_in = 0;
+        for (int k = 0; k < nl; k++) if (loop_e(k) == vi || loop_e(k) == vj) { ib = k; nb_in++; }
+        if (nb_in != 1) { nan_skip("exactly one endpoint must be on the patch boundary"); return; }
+        if (nl < 4) { nan_skip("boundary loop < 4 vertices"); return; }
+        v_bd = loop_e(ib);
+        const int T1 = loop_e((ib+1)%nl), T2 = loop_e((ib-1+nl)%nl);
+        B_glued = { T1, T2 };
+        for (int k = 0; k < nl; k++) if (k != ib && loop_e(k) != T1 && loop_e(k) != T2) B_reflected.push_back(loop_e(k));
     }
     out_B_glued    = B_glued;
     out_B_reflected = B_reflected;
 
     if (isDebug) {
-        fprintf(dc_log(), "[DC1] vi=%d vj=%d v_bd=%d  B_arc(%d):",
-                vi, vj, v_bd, (int)B_arc.size());
-        for (int b : B_arc) fprintf(dc_log(), " %d", b);
+        fprintf(dc_log(), "[DC1] vi=%d vj=%d v_bd=%d", vi, vj, v_bd);
         fprintf(dc_log(), "\n[DC1] B_glued: %d %d  |  B_reflected(%d):",
                 B_glued[0], B_glued[1], (int)B_reflected.size());
         for (int b : B_reflected) fprintf(dc_log(), " %d", b);
