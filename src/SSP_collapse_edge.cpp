@@ -927,10 +927,16 @@ bool SSP_collapse_edge(
           { Ndv_local.insert(Ndv_local.begin(), -1); did_inject_ndv = true; }
       } else {
         // Nsv_local walks around vj; Ndv_local walks around vi.
-        if (vj_on_bd &&
+        // Nsv is centred at E(e,1), Ndv at E(e,0); vi/vj are min/max index, so eflip swaps them.
+        int lc_nsv = -1, lc_ndv = -1;
+        for (int ii = 0; ii < subsetVIdx_si.size(); ii++) {
+          if (subsetVIdx_si(ii) == E(e,1)) lc_nsv = ii;
+          if (subsetVIdx_si(ii) == E(e,0)) lc_ndv = ii;
+        }
+        if (is_local_bd_vtx(lc_nsv) &&
             std::find(Nsv_local.begin(), Nsv_local.end(), -1) == Nsv_local.end())
           { Nsv_local.insert(Nsv_local.begin(), -1); did_inject_nsv = true; }
-        if (vi_on_bd &&
+        if (is_local_bd_vtx(lc_ndv) &&
             std::find(Ndv_local.begin(), Ndv_local.end(), -1) == Ndv_local.end())
           { Ndv_local.insert(Ndv_local.begin(), -1); did_inject_ndv = true; }
       }
