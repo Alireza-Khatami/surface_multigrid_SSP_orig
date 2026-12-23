@@ -101,6 +101,9 @@ int gSeamAttemptCount = 0;    // pre_collapse calls where edge was still a seam 
 bool gLastCollapseWasSeam = false;
 bool gFinished    = false;
 
+// Remove faces whose vertex set already occurred (lowest-index copy kept); off with --keep_duplicate_faces
+bool gDedupFaces = true;
+
 // Decimation strategy: 0 = midpoint, 1 = qslim, 2 = meshlab
 int gDecType = 1;
 
@@ -143,6 +146,23 @@ static void init_ssp(const std::string & mesh_path, int tarF, const std::string 
     }
     std::cout << "Loaded: |V|=" << VO.rows() << "  |F|=" << FO.rows()
               << "  |l|=" << l_edges.size() << "\n";
+
+    if (gDedupFaces) {
+        std::set<std::array<int,3>> seen;
+        std::vector<int> keep;
+        for (int f = 0; f < FO.rows(); f++) {
+            std::array<int,3> k = {FO(f,0), FO(f,1), FO(f,2)};
+            std::sort(k.begin(), k.end());
+            if (seen.insert(k).second) keep.push_back(f);
+        }
+        const int removed = (int)FO.rows() - (int)keep.size();
+        if (removed > 0) {
+            MatrixXi FK((int)keep.size(), 3);
+            for (int r = 0; r < (int)keep.size(); r++) FK.row(r) = FO.row(keep[r]);
+            FO = FK;
+        }
+        std::cout << "dedup_faces: removed " << removed << " duplicate faces -> |F|=" << FO.rows() << "\n";
+    }
 
     detect_stale_chains(l_edges, FO);
 
@@ -609,6 +629,8 @@ int main(int argc, char * argv[])
             validityChecks = true;
         } else if (a == "--mat_struct_check") {
             matStructCheck = true;
+        } else if (a == "--keep_duplicate_faces") {
+            gDedupFaces = false;
         } else if (a == "--seam_pin_fixed") {
 #ifdef SSP_SEAM_UV_PINNING
             gSeamPinArcLength = false;
@@ -627,6 +649,10 @@ int main(int argc, char * argv[])
         }
     }
 
+    if (!matstructPath.empty() && gDedupFaces) {
+        gDedupFaces = false;
+        std::cout << "dedup_faces: skipped (--matstruct_path ids are indexed by input face)\n";
+    }
     if (matStructCheck && matstructPath.empty()) {
         std::cerr << "[ERROR] --mat_struct_check requires --matstruct_path <path/to/file.ma_struct>\n";
         return 1;
