@@ -292,6 +292,6 @@ void SSP_qslim_optimal_collapse_edge_callbacks(
       const bool collapsed)->void
   {
     if (collapsed)
-      quadrics[v1<v2 ? v1 : v2] = quadrics[v1] + quadrics[v2];
+      quadrics[SSP_last_collapse_sv()] = quadrics[v1] + quadrics[v2];   // survivor may be the larger index (SSP_SWAP_ROLES)
   };
 }

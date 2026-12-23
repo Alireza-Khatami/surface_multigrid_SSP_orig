@@ -188,6 +188,10 @@ void           SSP_clear_bd_snap() { s_bd_snap = BDSnap{}; }
 // set in the outer overload before kill_edge(e) destroys gE(e,*).
 static int s_last_sv = -1;
 static int s_last_dv = -1;
+// Retry a NON-ACTIVE-FACE rejection with the endpoints' roles swapped (the larger index survives).
+// Env SSP_SWAP_ROLES: unset/0 = off (default), 1 = all collapses, 2 = non-seam collapses only.
+static bool g_swap_roles = false, g_swap_done = false;
+static const int kSwapMode = getenv("SSP_SWAP_ROLES") ? atoi(getenv("SSP_SWAP_ROLES")) : 0;
 int SSP_last_collapse_sv() { return s_last_sv; }
 int SSP_last_collapse_dv() { return s_last_dv; }
 
@@ -228,13 +232,15 @@ bool SSP_collapse_edge(
   if ((decInfo.size()+1) % 100000 == 0)
     fprintf(stderr, "#collapses: %zu\n", decInfo.size()+1);
 
+  const bool swp = g_swap_roles;
   const int eflip = E(e,0) > E(e,1);
-  const int s = eflip ? E(e,1) : E(e,0);   // surviving vertex (smaller index)
-  const int d = eflip ? E(e,0) : E(e,1);   // absorbed vertex  (larger  index)
+  const int dIsE0 = swp ? !eflip : eflip;  // 1: absorbed d is E(e,0)
+  const int s = dIsE0 ? E(e,1) : E(e,0);
+  const int d = dIsE0 ? E(e,0) : E(e,1);
   const int vi = s;
   const int vj = d;
 
-  assert(s < d && "s should be less than d");
+  assert((swp || s < d) && "s should be less than d");
 
   // Validity check.
   // Manifold edges (≤2 shared real faces): apply igl's link condition.
@@ -479,7 +485,7 @@ bool SSP_collapse_edge(
   // own, so its samples could not be tracked consistently.
   // Happens at non-manifold edges the .ma_struct does not tag (dangling fins).
   {
-    const vector<int> & dfaces = (!eflip ? Nsf : Ndf);
+    const vector<int> & dfaces = (!dIsE0 ? Nsf : Ndf);
     for (int f : dfaces) {
       if (null_face(f) || f >= numOrigFaces) continue;
       const auto it = face_localSheetID.find(f);
@@ -487,6 +493,29 @@ bool SSP_collapse_edge(
       bool inf = false;
       for (int c = 0; c < 3; c++) if (std::isinf(V(F(f,c), 0))) inf = true;
       if (inf) continue;
+      if (!swp && (kSwapMode == 1 || (kSwapMode == 2 && active_sheets.size() <= 1))) {
+        const vector<int> & sfaces = (!dIsE0 ? Ndf : Nsf);
+        bool ok = true;
+        for (int g : sfaces) {
+          if (null_face(g) || g >= numOrigFaces) continue;
+          const auto it2 = face_localSheetID.find(g);
+          if (it2 != face_localSheetID.end() && active_sheets.count(it2->second)) continue;
+          bool inf2 = false;
+          for (int c = 0; c < 3; c++) if (std::isinf(V(F(g,c), 0))) inf2 = true;
+          if (inf2) continue;
+          ok = false; break;
+        }
+        if (ok) {
+          g_swap_roles = true;
+          const bool r = SSP_collapse_edge(e, p, Nsv, Nsf, Ndv, Ndf, V, F, E, EMAP, EF, EI,
+              a_e1, a_e2, a_f1, a_f2, decInfo, decIM, data, FIdx_onering_pre, faceSheetID, VF, EQ);
+          g_swap_roles = false;
+          if (r) g_swap_done = true;
+          if (FILE* lf = SSP_rej_log_file())
+            fprintf(lf, "[SWAP-RETRY] collapse=#%d  e=(%d,%d)  result=%s\n", SSP_rej_get_collapse_num(), E(e,0), E(e,1), r ? "COLLAPSED" : "failed");
+          return r;
+        }
+      }
       if (FILE* lf = SSP_rej_log_file())
         fprintf(lf, "[NON-ACTIVE-FACE] collapse=#%d  e=(%d,%d)  s=%d  d=%d  face=%d  sheet=%d\n",
                 SSP_rej_get_collapse_num(), E(e,0), E(e,1), s, d, f, (int)faceSheetID(f));
@@ -679,7 +708,7 @@ bool SSP_collapse_edge(
       else if (subsetVIdx_si(ii) == vj) b_si(1) = ii;
     }
 
-    if (b_si(0) < 0 || b_si(1) < 0 || b_si(0) >= b_si(1)) {
+    if (b_si(0) < 0 || b_si(1) < 0 || (swp ? b_si(0) == b_si(1) : b_si(0) >= b_si(1))) {
 #ifdef SSP_LSCM_LOG
       static int b_fail = 0;
       if (b_fail < 5) {
@@ -1448,7 +1477,7 @@ bool SSP_collapse_edge(
     saf_total++;
     if (saf_count < 40) {
       saf_count++;
-      const vector<int> & dfaces = (!eflip ? Nsf : Ndf);
+      const vector<int> & dfaces = (!dIsE0 ? Nsf : Ndf);
       fprintf(stderr,
         "[SHEET-ALL-FAILED] reject#%d(total=%d)  seq=%zu  e=(%d,%d) s=%d d=%d  "
         "active_sheets=%zu  real_faces_of_d=[",
@@ -1528,7 +1557,7 @@ bool SSP_collapse_edge(
   // real such face rejects the collapse (after the active-sheet detection), so
   // no per-face UV is ever needed. Recorded for diagnostics only.
   {
-    const vector<int> & nV2Fd_check = (!eflip ? Nsf : Ndf);
+    const vector<int> & nV2Fd_check = (!dIsE0 ? Nsf : Ndf);
     int nas_count = 0;
 #ifdef SSP_LSCM_LOG
     static int nas_log = 0;
@@ -1590,7 +1619,7 @@ bool SSP_collapse_edge(
   // (replaces EF/EI loop — EF/EI are left stale after this point)
   // nV2Fd = all faces of the absorbed vertex d (real + infinity)
   // ================================================================
-  const vector<int> & nV2Fd = (!eflip ? Nsf : Ndf);
+  const vector<int> & nV2Fd = (!dIsE0 ? Nsf : Ndf);
 
   V.row(s) = p;
   V.row(d) = p;
@@ -1744,10 +1773,10 @@ bool SSP_collapse_edge(
   }
 
   // Capture s/d before inner overload calls kill_edge(e)
-  const int sv = (E(e,0) < E(e,1)) ? E(e,0) : E(e,1);
-  const int dv = (E(e,0) < E(e,1)) ? E(e,1) : E(e,0);
-  s_last_sv = sv;
-  s_last_dv = dv;
+  const int sv0 = (E(e,0) < E(e,1)) ? E(e,0) : E(e,1);
+  const int dv0 = (E(e,0) < E(e,1)) ? E(e,1) : E(e,0);
+  s_last_sv = sv0;
+  s_last_dv = dv0;
 
   // Collect one-rings via VF (real + infinity faces; order is unimportant here)
   vector<int> Nsf, Nsv_verts;   // faces and neighbour vertices of E(e,1)
@@ -1784,6 +1813,8 @@ bool SSP_collapse_edge(
   } else {
     collapsed = false;
   }
+  int sv = sv0, dv = dv0;
+  if (g_swap_done) { sv = dv0; dv = sv0; s_last_sv = sv; s_last_dv = dv; g_swap_done = false; }
 
   post_collapse(V, F, E, EMAP, EF, EI, Q, EQ, C, e, e1, e2, f1, f2, collapsed);
 
