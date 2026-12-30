@@ -24,7 +24,7 @@ REASON_DESC = {
     "POST_UV_FOLD(angle_sum>2pi)":  "post-collapse UV fold-over",
     "PRE_UV_QUAL(<0.01)":           "pre-collapse UV triangles too degenerate",
     "POST_UV_QUAL(<0.01)":          "post-collapse UV triangles too degenerate",
-    "ISFLAP_OR_EARLY_FAIL":         "isFlap condition (uv_empty but 3D quality OK)",
+    "EARLY_FAIL":                   "joint_lscm failed before the UV solve (3D quality OK)",
     "UNKNOWN":                      "unclassified failure",
 }
 

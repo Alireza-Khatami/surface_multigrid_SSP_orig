@@ -126,10 +126,9 @@ void SSP_lscm_write_readme() {
 "                joint_lscm never chose a UV strategy.\n"
 "                Sub-reasons (see [LSCM-DIAG] in the rejection log):\n"
 "                  BAD_3D_QUAL        Post-collapse 3D triangles too degenerate\n"
-"                                     (quality < 0.3). Collapse creates a sliver.\n"
-"                  ISFLAP_OR_EARLY_FAIL  Edge is a geometric flap -- both endpoints\n"
-"                                     are on the boundary but topology prevents a\n"
-"                                     valid collapse (isFlap check in joint_lscm).\n"
+"                                     (quality below --tri_quality_3d, default 0.3).\n"
+"                                     Collapse creates a sliver.\n"
+"                  EARLY_FAIL         Any other failure before the case switch.\n"
 "\n"
 "    case =  0   Both edge endpoints are INTERIOR vertices.\n"
 "                Standard LSCM solve on the local one-ring patch.\n"
@@ -152,8 +151,9 @@ void SSP_lscm_write_readme() {
 "  PRE_UV_FOLD(angle_sum>2pi)  Vertex angle sum in pre-collapse UV exceeds 2*pi\n"
 "                              -- there is already a fold-over in the patch.\n"
 "  POST_UV_FOLD(angle_sum>2pi) Same check on the post-collapse UV patch.\n"
-"  PRE_UV_QUAL(<0.01)          Pre-collapse UV triangle quality < 0.01 (sliver).\n"
-"  POST_UV_QUAL(<0.01)         Post-collapse UV triangle quality < 0.01.\n"
+"  PRE_UV_QUAL(<thr)           Pre-collapse UV triangle quality below --tri_quality_uv\n"
+"                              (default 0.01, sliver). The label prints the value.\n"
+"  POST_UV_QUAL(<thr)          Post-collapse UV triangle quality below --tri_quality_uv.\n"
 "  UNKNOWN                     None of the above checks triggered.\n"
 "                              Inspect the DC log for this collapse number.\n"
 "\n"
@@ -783,7 +783,7 @@ bool SSP_collapse_edge(
 
     // ---- pre-joint_lscm invariant check ----
     // joint_lscm reads Nsv/Ndv at lines 27-34 (e0/e1 init), 40-53 (onBd),
-    // 64-68 (isFlap), 126-175 (bdLoop), 924 (vk assert in case2).
+    // 126-175 (bdLoop), 924 (vk assert in case2).
     {
       const int loc_vi = b_si(0);
       const int loc_vj = b_si(1);
@@ -1142,7 +1142,7 @@ bool SSP_collapse_edge(
       if (FILE* lf = SSP_rej_log_file()) {
         const bool uv_empty = (UV_pre_si.rows() == 0);
         if (uv_empty) {
-          // joint_lscm failed before the UV solve (isFlap check or bad post-collapse 3D quality)
+          // joint_lscm failed before the UV solve (bad post-collapse 3D quality or other early fail)
           bool bad_3d = false;
           for (int pfi = 0; pfi < (int)FUV_post_si.rows() && !bad_3d; ++pfi) {
             const auto a = V_post_si.row(FUV_post_si(pfi,0));
@@ -1152,11 +1152,13 @@ bool SSP_collapse_edge(
             const double area2 = e1d.cross(e2d).norm();
             const double denom = e1d.squaredNorm() + e2d.squaredNorm() + e3d.squaredNorm();
             const double q = (denom > 0.0) ? (2.0 * std::sqrt(3.0) * area2 / denom) : 0.0;
-            if (q < 0.3 || std::isnan(q)) bad_3d = true;
+            if (q < g_tri_quality_3d || std::isnan(q)) bad_3d = true;
           }
+          char r3d[64];
+          snprintf(r3d, sizeof r3d, "BAD_3D_QUAL(post_tri_q<%g)", g_tri_quality_3d);
           fprintf(lf, "[LSCM-DIAG] collapse=#%d  case=%d  uv_empty=1  reason=%s\n",
                   SSP_rej_get_collapse_num(), lscm_case_num,
-                  bad_3d ? "BAD_3D_QUAL(post_tri_q<0.3)" : "ISFLAP_OR_EARLY_FAIL");
+                  bad_3d ? r3d : "EARLY_FAIL");
         } else {
           // UV was computed — diagnose post-solve failure
           const bool nan_uv = UV_pre_si.array().isNaN().any() || UV_post_si.array().isNaN().any();
@@ -1204,7 +1206,7 @@ bool SSP_collapse_edge(
               const double area2 = std::abs(ed1(0)*ed2(1) - ed1(1)*ed2(0));
               const double denom = ed1.squaredNorm()+ed2.squaredNorm()+ed3.squaredNorm();
               const double q = (denom > 0.0) ? (2.0*std::sqrt(3.0)*area2/denom) : 0.0;
-              if (q < 0.01 || std::isnan(q)) return true;
+              if (q < g_tri_quality_uv || std::isnan(q)) return true;
             }
             return false;
           };
@@ -1219,13 +1221,16 @@ bool SSP_collapse_edge(
             post_qual = check_uv_qual(UV_post_si, FUV_post_si);
           }
 
+          char rpre[48], rpost[48];
+          snprintf(rpre,  sizeof rpre,  "PRE_UV_QUAL(<%g)",  g_tri_quality_uv);
+          snprintf(rpost, sizeof rpost, "POST_UV_QUAL(<%g)", g_tri_quality_uv);
           const char* reason = nan_uv    ? "NAN_UV"
                              : pre_flip  ? "PRE_UV_FLIP"
                              : post_flip ? "POST_UV_FLIP"
                              : pre_fold  ? "PRE_UV_FOLD(angle_sum>2pi)"
                              : post_fold ? "POST_UV_FOLD(angle_sum>2pi)"
-                             : pre_qual  ? "PRE_UV_QUAL(<0.01)"
-                             : post_qual ? "POST_UV_QUAL(<0.01)"
+                             : pre_qual  ? rpre
+                             : post_qual ? rpost
                              :             "UNKNOWN";
           fprintf(lf, "[LSCM-DIAG] collapse=#%d  case=%d  uv_empty=0  reason=%s\n",
                   SSP_rej_get_collapse_num(), lscm_case_num, reason);

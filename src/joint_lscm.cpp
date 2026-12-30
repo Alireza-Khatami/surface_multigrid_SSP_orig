@@ -1,5 +1,8 @@
 #include "joint_lscm.h"
 
+double g_tri_quality_3d = 0.3;
+double g_tri_quality_uv = 0.01;
+
 // DC log — path set by dc_log_open() called from main() with the per-shape out_dir.
 // Falls back to stderr if dc_log_open() was never called.
 static FILE* s_dc_log = nullptr;
@@ -587,26 +590,6 @@ bool joint_lscm(
 		cout << "finish determining vi or vj on boundary\n";
 
 
-	// check whether vi vj cut a flap
-	bool isFlap = false;
-	{
-		if (onBd.sum() == 2)
-		{
-			int Nsv0 = Nsv[0];
-			int Ndv0 = Ndv[0];
-			int Nsv1 = Nsv[Nsv.size() - 2];
-			int Ndv1 = Ndv[Ndv.size() - 2];
-			if (Nsv0 == Ndv0 && Nsv0 == infVIdx)
-				isFlap = false;
-			else if (Nsv1 == Ndv1 && Nsv1 == infVIdx)
-				isFlap = false;
-			else
-				isFlap = true;
-		}
-	}
-	if (isFlap)
-		return false;
-
 	// // is vi vj a edge of a flap, if not v_flapCorner = -1
 	// int v_flapCorner = -1;
 	// {
@@ -622,7 +605,7 @@ bool joint_lscm(
 	// check 3D triangle quality
 	if (onBd.sum() > 0)
 	{
-		double triangleQualityThreshold = 0.3;
+		double triangleQualityThreshold = g_tri_quality_3d;
 		{
 			// PROFC_NODE("check triangle quality");
 			// check UV_pre triangle quality
@@ -1424,7 +1407,7 @@ bool check_valid_UV_lscm(
 		}
 	}
 
-	double triangleQualityThreshold = 0.01;
+	double triangleQualityThreshold = g_tri_quality_uv;
 	// check UV_pre triangle quality
   {
     for (int ii=0; ii<FUV_pre.rows(); ii++)

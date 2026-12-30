@@ -156,6 +156,12 @@ bool check_dc_symmetry(
     double tol,
     double & max_err);
 
+// Minimum triangle quality (4*sqrt(3)*area/sum of squared edges).
+// 3D: post-collapse triangles, checked when an endpoint is on the boundary.
+// UV: pre- and post-collapse UV triangles.
+extern double g_tri_quality_3d;
+extern double g_tri_quality_uv;
+
 bool check_valid_UV_lscm(
   const Eigen::MatrixXd & V_pre,
   const Eigen::MatrixXd & UV_pre,
