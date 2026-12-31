@@ -136,6 +136,9 @@ class CoarseRelaxSession:
         if anc is None:
             anc = bundle_ancestors(B)
         cms = coarse_matstruct(B, ms, anc)
+        import face_majority
+        if face_majority.ENABLED:
+            face_majority.relabel_faces(cms, B, C, ms, log)
         pal, setId = build_struct_sets(C.S, B.coarseF, cms)
 
         # 2. the same vertices and faces, located on the fine mesh
