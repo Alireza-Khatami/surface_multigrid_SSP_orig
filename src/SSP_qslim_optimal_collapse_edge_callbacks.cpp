@@ -32,6 +32,7 @@ void SSP_qslim_reset_counters() {
     s_cost_n = s_finite_n = s_flip_rej_n = s_qual_rej_n = s_passed_n = s_inf_logged = 0;
 }
 
+std::function<int(int,int,Eigen::RowVectorXd&,const Eigen::MatrixXd&)> SSP_placement_hook;
 void SSP_qslim_optimal_collapse_edge_callbacks(
   Eigen::MatrixXi & E,
   std::vector<std::tuple<Eigen::MatrixXd,Eigen::RowVectorXd,double> > &
@@ -82,6 +83,12 @@ void SSP_qslim_optimal_collapse_edge_callbacks(
       }
     }
 
+    if (SSP_placement_hook && !std::isinf(cost) && cost == cost)
+    {
+      const int r = SSP_placement_hook(E(e,0), E(e,1), p, V);
+      if (r == 1) { cost = std::numeric_limits<double>::infinity(); }
+      else cost = p.dot(p*A) + 2*p.dot(b) + c;
+    }
 // [QSLIM-INF] — always active (not gated on s_qslim_log_enabled) so it fires
 // during the initial cost pass too, where degenerate-quadric edges first become ∞.
     {

@@ -86,6 +86,13 @@ std::vector<std::vector<int>> gDecIM;
 VectorXi gFaceSheetID;
 int gNumSheets    = 1;
 std::vector<std::vector<int>> gVF;
+extern std::function<int(int,int,Eigen::RowVectorXd&,const Eigen::MatrixXd&)> SSP_placement_hook;
+extern std::function<void(int,int)> SSP_merge_hook;
+static std::vector<std::set<int>> gDynCurve;   // junction ids per vertex
+static int gCornerMoved = 0, gCornerRefused = 0;
+static bool gCornerLock = true;
+struct CornerReport { ~CornerReport() { if (!gDynCurve.empty()) fprintf(stderr, "[CORNER-KEEP] collapses with a junction vertex refused: %d (unused %d)\n", gCornerRefused, gCornerMoved); } };
+static CornerReport gCornerReport;
 std::vector<std::set<int>> gVertexStructIDs;  // per-vertex struct ID sets (= gMatStruct.vertexIds)
 static MatStruct gMatStruct;                  // the parsed .ma_struct (the only reader)
 static bool      gHaveMatStruct = false;
@@ -622,6 +629,8 @@ int main(int argc, char * argv[])
     // [--tri_quality_3d Q]     default: 0.3  — min post-collapse 3D triangle quality (boundary collapses)
     // [--tri_quality_uv Q]     default: 0.01 — min pre/post-collapse UV triangle quality
     // [--euclid_quality Q]     default: 0.2  — min Euclidean skinny-triangle quality (with --validity-checks)
+    // [--no_corner_lock]       corner lock is on by default (needs --matstruct_path): no collapse of a junction vertex or a corner
+    //                          (a vertex with 2+ boundary/seam ids)
     // [--validity-checks]
 
 
@@ -632,6 +641,8 @@ int main(int argc, char * argv[])
             validityChecks = true;
         } else if (a == "--mat_struct_check") {
             matStructCheck = true;
+        } else if (a == "--no_corner_lock") {
+            gCornerLock = false;
         } else if (a == "--keep_duplicate_faces") {
             gDedupFaces = false;
         } else if (a == "--seam_pin_fixed") {
@@ -725,6 +736,20 @@ int main(int argc, char * argv[])
         if (load_matstruct(matstructPath, gVO, gFO, gMatStruct, &msErr)) {
             gHaveMatStruct   = true;
             gVertexStructIDs = gMatStruct.vertexIds;
+            if (gCornerLock) {
+                gDynCurve.assign(gVertexStructIDs.size(), std::set<int>());
+                for (size_t v = 0; v < gVertexStructIDs.size(); ++v)
+                { int cc = 0; bool jn = false; for (int id : gVertexStructIDs[v]) { auto it = gMatStruct.structType.find(id); if (it == gMatStruct.structType.end()) continue; if (it->second == 3) jn = true; else if (it->second >= 1) ++cc; }
+                  if (jn || (cc >= 2)) gDynCurve[v].insert(1); }
+                SSP_placement_hook = [](int u, int v, Eigen::RowVectorXd & p, const Eigen::MatrixXd & V) -> int {
+                    const int n = (int)gDynCurve.size();
+                    if (u >= n || v >= n) return 0;
+                    const std::set<int> & A = gDynCurve[u]; const std::set<int> & B = gDynCurve[v];
+                    if (A.empty() && B.empty()) return 0;
+                    ++gCornerRefused; return 1; };
+                SSP_merge_hook = [](int s, int d) { const int n = (int)gDynCurve.size(); if (s < n && d < n) gDynCurve[s].insert(gDynCurve[d].begin(), gDynCurve[d].end()); };
+                std::cout << "  corner lock on (--no_corner_lock to turn off)\n";
+            }
             std::cout << "Struct IDs loaded from " << matstructPath
                       << "  (" << gVertexStructIDs.size() << " vertices)\n";
             if (matStructCheck)

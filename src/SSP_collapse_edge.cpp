@@ -186,6 +186,8 @@ void           SSP_clear_bd_snap() { s_bd_snap = BDSnap{}; }
 
 // Last collapse survivor (smaller index) and absorbed (larger index) —
 // set in the outer overload before kill_edge(e) destroys gE(e,*).
+std::function<void(int,int)> SSP_merge_hook;
+extern std::function<int(int,int,Eigen::RowVectorXd&,const Eigen::MatrixXd&)> SSP_placement_hook;
 static int s_last_sv = -1;
 static int s_last_dv = -1;
 // Retry a NON-ACTIVE-FACE rejection with the endpoints' roles swapped (the larger index survives).
@@ -241,6 +243,7 @@ bool SSP_collapse_edge(
   const int vj = d;
 
   assert((swp || s < d) && "s should be less than d");
+  if (SSP_placement_hook) { Eigen::RowVectorXd _pp = p; if (SSP_placement_hook(E(e,0), E(e,1), _pp, V) == 1) return false; }
 
   // Validity check.
   // Manifold edges (≤2 shared real faces): apply igl's link condition.
@@ -1821,6 +1824,7 @@ bool SSP_collapse_edge(
   int sv = sv0, dv = dv0;
   if (g_swap_done) { sv = dv0; dv = sv0; s_last_sv = sv; s_last_dv = dv; g_swap_done = false; }
 
+  if (collapsed && SSP_merge_hook) SSP_merge_hook(sv, dv);
   post_collapse(V, F, E, EMAP, EF, EI, Q, EQ, C, e, e1, e2, f1, f2, collapsed);
 
   if (collapsed) {
