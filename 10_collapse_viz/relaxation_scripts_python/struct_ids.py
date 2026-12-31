@@ -37,6 +37,15 @@ class StructError(RuntimeError):
     pass
 
 
+# --struct_priority (struct_priority.py): one type per coarse vertex instead of raising on differing IDs
+STRUCT_PRIORITY = False
+
+
+def set_struct_priority(on):
+    global STRUCT_PRIORITY
+    STRUCT_PRIORITY = bool(on)
+
+
 @dataclass
 class StructPalette:
     offsets: List[int] = field(default_factory=lambda: [0])
@@ -130,6 +139,7 @@ def coarse_matstruct(B, ms, anc):
     # Vertices: struct IDs tracked through the collapses = union over ancestors.
     cms.vertexIds = []
     idsDiffer = 0
+    differ = []
     for i in range(NCE):
         gv = int(B.vtxMap[i])
         ids = set()
@@ -139,6 +149,7 @@ def coarse_matstruct(B, ms, anc):
         cms.vertexIds.append(ids)
         if gv < len(ms.vertexIds) and ids != ms.vertexIds[gv]:
             idsDiffer += 1
+            differ.append(i)
 
     cms.faceIds = [ms.faceIds[int(B.faceMap[f])] for f in range(FC)]
 
@@ -211,8 +222,13 @@ def coarse_matstruct(B, ms, anc):
           '%d owner conflicts, %d curve edges whose IDs are not on both endpoints'
           % (NCE, idsDiffer, FC, len(edgeIds), fineCurveEdges, inside, noOwner, notCoarseEdge, toNoFace, staleEdge,
              ownerConflicts, notOnEndpoints))
-    if idsDiffer or noOwner or notCoarseEdge or ownerConflicts or notOnEndpoints:
+    if (idsDiffer and not STRUCT_PRIORITY) or noOwner or notCoarseEdge or ownerConflicts or notOnEndpoints:
         raise StructError('[coarse_subdiv_relax] coarse structure IDs are inconsistent (see counts above)')
+    if STRUCT_PRIORITY:
+        from struct_priority import apply_priority
+        changed, wins = apply_priority(cms, ms, differ)
+        log('[struct_priority] %d of the %d coarse vertices whose IDs differ from their fine vertex reduced to the highest-priority type (junction > boundary > seam > sheet): %s'
+            % (changed, len(differ), wins))
     return cms
 
 

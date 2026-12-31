@@ -156,6 +156,9 @@ def parse_args(argv=None):
     p.add_argument('--boundary_margin_push', action='store_true', help='OFF by default. Push free sheet vertices away from the open boundary edges, the closer the more (exponential in the ORIGINAL distance, fixed once), clipped to the fine triangle (boundary_margin_push.py)')
     p.add_argument('--bmp_alpha', type=float, default=0.15, help='boundary_margin_push: push at distance 0, in median edges')
     p.add_argument('--bmp_lambda', type=float, default=1.0, help='boundary_margin_push: decay length of the exponential, in median edges')
+    p.add_argument('--struct_priority', action='store_true', help='OFF by default. A coarse vertex whose struct IDs (union over the merged fine '
+                   'vertices) cover several types keeps only the IDs of the highest-priority type (junction, boundary, seam, sheet; struct_priority.py) '
+                   'instead of raising on IDs that differ from its fine vertex')
     p.add_argument('--no_sheet_mode', default='sheet', choices=['sheet', 'fixed', 'global'],
                    help='samples with no sheet id (fine faces in no sheet): sheet = slide inside the no-sheet '
                    'faces only (default); fixed = never projected, kept at their seeds; global = project onto '
@@ -251,6 +254,9 @@ def write_clamp_csv(C, path):
 
 def main(argv=None):
     a = parse_args(argv)
+    if a.struct_priority:
+        import struct_ids
+        struct_ids.set_struct_priority(True)
     if a.inside_laplacian_push:
         import inside_laplacian_push
         inside_laplacian_push.install(a.inside_laplacian_push, a.matstruct_path, flip=a.inside_laplacian_flip)
