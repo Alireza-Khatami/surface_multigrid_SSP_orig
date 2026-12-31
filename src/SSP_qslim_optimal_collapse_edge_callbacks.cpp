@@ -22,6 +22,7 @@ void SSP_qslim_enable_log(bool enable) { s_qslim_log_enabled = enable; }
 static int s_cost_n      = 0;  // total cost_fn calls
 static int s_finite_n    = 0;  // calls where cost was finite before validity checks
 static int s_flip_rej_n  = 0;  // rejected by Euclidean face flip
+double g_euclid_quality = 0.2;
 static int s_qual_rej_n  = 0;  // rejected by skinny triangle quality
 static int s_passed_n    = 0;  // passed all checks (finite cost kept)
 static int s_inf_logged  = 0;  // degenerate-quadric edges logged (file-scope for reset)
@@ -122,7 +123,7 @@ void SSP_qslim_optimal_collapse_edge_callbacks(
       const Eigen::Vector3d optPos(p(0), p(1), p(2));
       const int va = E(e,0), vb = E(e,1);
       const double kFlipDelta = 0.2;
-      const double kQualThr   = 0.2;
+      const double kQualThr   = g_euclid_quality;
       bool reject = false;
       bool reject_was_flip = false;
       int  reject_fi = -1;

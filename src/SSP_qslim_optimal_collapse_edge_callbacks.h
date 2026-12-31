@@ -34,6 +34,8 @@
   void SSP_qslim_enable_log(bool enable);
   // Reset all logging counters/caps — call before the exhaustion diagnostic pass.
   void SSP_qslim_reset_counters();
+  // Euclidean skinny-triangle quality threshold (--euclid_quality, default 0.2).
+  extern double g_euclid_quality;
 
   void SSP_qslim_optimal_collapse_edge_callbacks(
     Eigen::MatrixXi & E,

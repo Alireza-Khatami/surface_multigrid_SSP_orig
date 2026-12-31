@@ -621,6 +621,7 @@ int main(int argc, char * argv[])
     // [--output_dir PATH]      default: .
     // [--tri_quality_3d Q]     default: 0.3  — min post-collapse 3D triangle quality (boundary collapses)
     // [--tri_quality_uv Q]     default: 0.01 — min pre/post-collapse UV triangle quality
+    // [--euclid_quality Q]     default: 0.2  — min Euclidean skinny-triangle quality (with --validity-checks)
     // [--validity-checks]
 
 
@@ -648,6 +649,7 @@ int main(int argc, char * argv[])
             else if (a == "--subdiv_obj_max_verts") gSubdivObjMaxVerts = std::stoll(argv[i+1]);
             else if (a == "--tri_quality_3d")   g_tri_quality_3d  = std::stod(argv[i+1]);
             else if (a == "--tri_quality_uv")   g_tri_quality_uv  = std::stod(argv[i+1]);
+            else if (a == "--euclid_quality")   g_euclid_quality  = std::stod(argv[i+1]);
             else { continue; }
             ++i;
         }
