@@ -156,6 +156,7 @@ def parse_args(argv=None):
     p.add_argument('--boundary_margin_push', action='store_true', help='OFF by default. Push free sheet vertices away from the open boundary edges, the closer the more (exponential in the ORIGINAL distance, fixed once), clipped to the fine triangle (boundary_margin_push.py)')
     p.add_argument('--bmp_alpha', type=float, default=0.15, help='boundary_margin_push: push at distance 0, in median edges')
     p.add_argument('--bmp_lambda', type=float, default=1.0, help='boundary_margin_push: decay length of the exponential, in median edges')
+    p.add_argument('--geometry_struct', action='store_true', help='OFF by default. Sheets, boundaries, seams and junctions come from the geometry of the fine mesh (geometry_struct.py), not from the .ma_struct labels.')
     p.add_argument('--face_majority', action='store_true', help='OFF by default. A coarse face is labelled with the sheet most of its samples map to (face_majority.py), not the sheet of its faceMap fine face.')
     p.add_argument('--struct_priority', action='store_true', help='OFF by default. A coarse vertex whose struct IDs (union over the merged fine '
                    'vertices) cover several types keeps only the IDs of the highest-priority type (junction, boundary, seam, sheet; struct_priority.py) '
@@ -329,6 +330,9 @@ def main(argv=None):
         if not (okF and okV):
             raise SystemExit('simplified mesh does not match the bundle')
     ms = load_matstruct(a.matstruct_path, B.fineV, B.fineF)
+    if a.geometry_struct:
+        import geometry_struct
+        ms = geometry_struct.from_geometry(ms, B.fineF)
     C = build_c2f(B, a, ms)
     # sheet mode: unlabelled open edges of the no-sheet faces become one pseudo boundary
     # (after the c2f build, so the seeds do not depend on it)
